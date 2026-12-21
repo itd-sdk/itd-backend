@@ -373,6 +373,25 @@ const api = new Elysia({ prefix: '/v1/messenger', tags: ['Messenger'] })
   )
 
   .post(
+    '/chats/:id/messages/search',
+    async ({ params, body, me }) => {
+      const { member } = await requireMembership(params.id, me.id)
+      if (body.before && !/^[0-9a-f-]{36}$/i.test(body.before)) throw badRequest('Invalid cursor', 'VALIDATION_ERROR')
+      return searchMessages(member, body.q, body.before ?? null, body.limit ?? 50)
+    },
+    {
+      user: true,
+      params: ChatParams,
+      body: t.Object({
+        q: t.String({ maxLength: 256 }),
+        before: t.Optional(t.Nullable(t.String({ maxLength: 64 }))),
+        limit: t.Optional(t.Integer({ minimum: 1, maximum: 100 }))
+      }),
+      detail: { summary: 'Search the chat history (newest first; `scanned` and `next_before` page through it)' }
+    }
+  )
+
+  .post(
     '/chats/:id/messages',
     async ({ params, body, me }) => {
       const { chat, member } = await requireMembership(params.id, me.id)
@@ -751,6 +770,44 @@ const api = new Elysia({ prefix: '/v1/messenger', tags: ['Messenger'] })
 
   .use(messengerUploadsModule)
   .use(messengerSocketModule)
+
+// ---- search: the client's normalization, so the server finds what the client highlights
+const SEARCH_SCAN = 500
+const normalizeSearch = (text: string) => text.normalize('NFC').toLowerCase().replace(/ё/g, 'е').replace(/[\u00a0\u202f]/g, ' ')
+
+/** A piece of the text around the match, with the match position inside it */
+function snippetOf(text: string, query: string) {
+  const normalized = normalizeSearch(text)
+  // lower-casing may change the length of a few characters: then the normalized text is shown
+  const source = normalized.length === text.length ? text : normalized
+  const at = normalized.indexOf(query)
+  const start = Math.max(0, at - 40)
+  const end = Math.min(source.length, at + query.length + 80)
+  return { snippet: source.slice(start, end), highlight: { offset: at - start, length: query.length } }
+}
+
+async function searchMessages(member: MemberRow, q: string, before: string | null, limit: number) {
+  const query = normalizeSearch(q.trim())
+  if (query.length < 2) return { results: [], next_before: null, scanned: 0 }
+  const rows = await db
+    .select({ id: chatMessages.id, senderId: chatMessages.senderId, text: chatMessages.text, createdAt: chatMessages.createdAt })
+    .from(chatMessages)
+    .where(and(visibleTo(member), before ? sql`${chatMessages.id} < ${before}::uuid` : undefined))
+    .orderBy(desc(chatMessages.id))
+    .limit(SEARCH_SCAN)
+  const results = []
+  let scanned = 0
+  for (const row of rows) {
+    scanned++
+    if (row.text && normalizeSearch(row.text).includes(query)) {
+      results.push({ message_id: row.id, sender_id: row.senderId, created_at: row.createdAt.toISOString(), ...snippetOf(row.text, query) })
+      if (results.length >= limit) break
+    }
+  }
+  // more to read: the page stopped at the limit, or the scan window was full
+  const more = results.length >= limit ? scanned < rows.length || rows.length === SEARCH_SCAN : rows.length === SEARCH_SCAN
+  return { results, next_before: more ? rows[scanned - 1]!.id : null, scanned }
+}
 
 async function exchangePresence(a: string, b: string) {
   const online = await onlineOf([a, b])

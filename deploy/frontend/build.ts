@@ -43,6 +43,8 @@ const TARGET = resolve(args.out!)
 const OUT = `${TARGET}.tmp`
 const ASSETS = join(OUT, 'assets')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0'
+// scripts of the live page that load the official site's seasonal apps from outside /assets (the year recap)
+const SEASONAL_LOADERS = /^attach\.js$/
 const BINARY_EXT = 'png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|json|webmanifest'
 
 const warnings: string[] = []
@@ -176,7 +178,8 @@ const liveEntry = html?.match(/<script[^>]*type="module"[^>]*src="\/assets\/([^"
 let entry: string
 if (args.source) {
   const raw = join(resolve(args.source), 'raw')
-  const files = (await listFiles(raw)).filter((f) => /\.(js|css)$/.test(f))
+  // attach.js loads the official site's seasonal app (/anniversary26/…) that is not part of itd-frontend
+  const files = (await listFiles(raw)).filter((f) => /\.(js|css)$/.test(f) && !SEASONAL_LOADERS.test(basename(f)))
   for (const file of files) await cp(file, join(ASSETS, basename(file)))
   // lazy chunks may define __vite__mapDeps too; the entry is the one that mounts the app
   const entries = []
@@ -450,6 +453,10 @@ if (html && liveEntry && liveEntry !== sourceEntry) page = page.replace(`/assets
 page = renameRefs(page)
 
 page = stripTrackers(page)
+// the seasonal app loader of the official site (see SEASONAL_LOADERS)
+page = page.replace(/\s*<script\b[^>]*\bsrc="[^"]*\/([^"/?]+)(?:\?[^"]*)?"[^>]*>\s*<\/script>/gi, (tag, name: string) =>
+  SEASONAL_LOADERS.test(name) ? '' : tag
+)
 // ---- branding: title and icon
 const escapeAttr = (value: string) => value.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
 const TITLE_META = /\b(?:property|name)="(?:og:title|og:site_name|twitter:title|apple-mobile-web-app-title|application-name)"/i

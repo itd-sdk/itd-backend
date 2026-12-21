@@ -261,7 +261,17 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
     template('Повторный звонок через ${} с', 'Повторная отправка через ${} с', 'text: phone resend timer'),
     say('Отправили уведомление', 'Отправили код в Telegram'),
     say('Посмотрите код в уведомлении на устройстве, где вы уже вошли в ИТД.', `Код пришёл в Telegram, которым вы поделились номером с ботом ${botLink}.`),
-    say('Позвоним на него, чтобы убедиться, что номер ваш.', `Сначала поделитесь этим номером с ботом ${botLink}: код придёт в тот Telegram.`),
+    // changing the phone in the settings (two variants since December: with and without the messenger channel)
+    say('Запросите код, чтобы подтвердить новый номер.', `Сначала поделитесь этим номером с ботом ${botLink}: код придёт в тот Telegram.`),
+    say('Подтвердите новый номер звонком.', `Сначала поделитесь этим номером с ботом ${botLink}: код придёт в тот Telegram.`),
+    {
+      // the consent line of the phone forms links the user agreement, which openitd does not have: the project page
+      name: 'phone forms: consent links the project page',
+      find: /"Нажимая кнопку вы соглашаетесь с ",([\w$]+)\("a",\{href:[^,]+,target:"_blank",rel:"noopener noreferrer",children:"Пользовательским соглашением"\}\)," и ознакомлены с ",\1\("a",\{href:([^,]+),target:"_blank",rel:"noopener noreferrer",children:"Политикой конфиденциальности"\}\)/g,
+      replace: (_, h, privacy) =>
+        `"Нажимая кнопку, вы соглашаетесь с ",${h}("a",{href:${privacy},target:"_blank",rel:"noopener noreferrer",children:"условиями проекта"})`,
+      done: /"Нажимая кнопку, вы соглашаетесь с ",[\w$]+\("a",\{href:[^,]+,target:"_blank",rel:"noopener noreferrer",children:"условиями проекта"\}\)/
+    },
     // ---- settings: the "email" sign-in method is the Telegram username
     say('Почта', 'Telegram'),
     say('Почта не привязана', 'Telegram не привязан'),

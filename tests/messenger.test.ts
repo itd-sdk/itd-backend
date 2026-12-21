@@ -104,6 +104,31 @@ describe('messenger: chats and messages', () => {
     expect((await updates(bob)).events.at(-1)).toMatchObject({ type: 'messages_deleted', message_ids: [ids[0]] })
   })
 
+  test('search in a chat: normalized like the client, snippets, paging', async () => {
+    const [alice, bob] = [await createUser(), await createUser()]
+    const first = await send(alice, bob, 'Купили ЁЛКУ вчера')
+    await send(bob, alice, 'без совпадений')
+    const second = await send(bob, alice, 'а я ещё не купил ёлку')
+    const path = `${M}/chats/${first.chat_id}/messages/search`
+
+    // ё matches е, case is ignored, newest first
+    const page = (await api('POST', path, { ...as(alice), body: { q: 'Елку', limit: 50 } })).body
+    expect(page.results.map((r: { message_id: string }) => r.message_id)).toEqual([second.message_id, first.message_id])
+    expect(page).toMatchObject({ next_before: null, scanned: 3 })
+    const hit = page.results[0]
+    expect(hit).toMatchObject({ sender_id: bob.id, snippet: 'а я ещё не купил ёлку', highlight: { offset: 17, length: 4 } })
+    expect(hit.snippet.slice(hit.highlight.offset, hit.highlight.offset + hit.highlight.length)).toBe('ёлку')
+
+    const paged = (await api('POST', path, { ...as(alice), body: { q: 'елку', limit: 1 } })).body
+    expect(paged.results).toHaveLength(1)
+    expect(paged.next_before).toBe(second.message_id)
+    const rest = (await api('POST', path, { ...as(alice), body: { q: 'елку', limit: 1, before: paged.next_before } })).body
+    expect(rest.results.map((r: { message_id: string }) => r.message_id)).toEqual([first.message_id])
+    // too short to search; strangers get 404
+    expect((await api('POST', path, { ...as(alice), body: { q: 'е' } })).body).toEqual({ results: [], next_before: null, scanned: 0 })
+    expect((await api('POST', path, { ...as(await createUser()), body: { q: 'елку' } })).status).toBe(404)
+  })
+
   test('reactions: the catalog, versions and what each member sees', async () => {
     const [alice, bob] = [await createUser(), await createUser()]
     const sent = await send(alice, bob, 'реагируй')

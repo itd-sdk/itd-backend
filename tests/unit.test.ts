@@ -6,6 +6,7 @@ import { normalizeIp } from '../src/lib/ip'
 import { signAccessToken, TokenVerificationError, verifyAccessToken } from '../src/lib/jwt'
 import { sniff } from '../src/lib/media'
 import { isValidPassword } from '../src/lib/password'
+import { normalizePhone } from '../src/lib/telegram'
 import {
   buildSpans,
   containsBannedWord,
@@ -237,5 +238,17 @@ describe('banner drawings', () => {
     // far more painting than a drawing needs
     const heavy = drawing(Array.from({ length: 2000 }, () => ({ tool: 'line', color: '#000000', width: 200, points: [[0, 0], [1100, 380]] })))
     expect(() => bannerDrawingPng(heavy)).toThrow(DrawingError)
+  })
+})
+
+describe('phone numbers', () => {
+  test('E.164 from 7 digits with a plus, at least 10 without; a Russian 8 becomes +7', () => {
+    expect(normalizePhone('+376 312 345')).toBe('+376312345')
+    expect(normalizePhone('+7 (999) 123-45-67')).toBe('+79991234567')
+    expect(normalizePhone('89991234567')).toBe('+79991234567')
+    expect(normalizePhone('79991234567')).toBe('+79991234567')
+    expect(normalizePhone('+123456')).toBeNull()
+    expect(normalizePhone('312345')).toBeNull()
+    expect(normalizePhone('+1234567890123456')).toBeNull()
   })
 })

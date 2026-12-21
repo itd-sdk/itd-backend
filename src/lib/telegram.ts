@@ -37,7 +37,9 @@ export const botMention = () => `@${config.telegram.botUsername}`
 /** "+7 (999) 123-45-67", "89991234567" or "79991234567" -> "+79991234567"; null when it is not a phone number */
 export function normalizePhone(value: string) {
   const compact = value.trim().replace(/[\s()-]/g, '')
-  if (!/^\+?\d{10,15}$/.test(compact)) return null
+  // E.164 with the country code: from 7 digits (small countries); without "+" at least 10, so a short local
+  // number is not taken for an international one
+  if (!/^\+\d{7,15}$/.test(compact) && !/^\d{10,15}$/.test(compact)) return null
   let digits = compact.replace(/^\+/, '')
   // a Russian number typed with the trunk prefix 8
   if (!compact.startsWith('+') && digits.length === 11 && digits.startsWith('8')) digits = `7${digits.slice(1)}`

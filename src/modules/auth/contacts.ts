@@ -39,7 +39,23 @@ const CHANGE_TTL_SECONDS = 30 * 60
 // the web client accepts sms, calls and "push"; a Telegram message is the push here
 const DELIVERY = { type: 'push', channel: 'push', codeLength: 6 } as const
 // phone formats the web client can enter
-const REGIONS = ['ru', 'by', 'kz', 'am', 'az', 'kg', 'md', 'tj', 'tm', 'uz', 'ge', 'ua']
+// numbers are checked by the Telegram bot, so any country works: the web client's country list (it shows only
+// the regions listed here that it knows), the CIS first
+const REGIONS = [
+  'ru by kz am az kg md tj tm uz ge ua',
+  'ac ad ae af ag ai al ao ar as at au aw ax ba bb bd be bf bg bh bi bj bl bm',
+  'bn bo bq br bs bt bw bz ca cc cd cf cg ch ci ck cl cm co cr cu cv cw cx cy',
+  'cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd gf gg',
+  'gh gi gl gm gn gp gq gr gt gu gw gy hk hn hr ht hu id ie il im io iq is it',
+  'je jm jo jp ke kh ki km kn kp kr kw ky la lb lc li lr ls lt lu lv ly ma mc',
+  'me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng',
+  'ni nl no np nr nu nz om pa pe pf pg ph pl pm pr ps pt pw py qa re ro rs rw',
+  'sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz ta tc td tg',
+  'th tk tl tn to tr tt tv tw tz ug us uy va vc ve vg vi vn vu wf ws xk ye yt',
+  'za zm zw'
+]
+  .join(' ')
+  .split(' ')
 
 type Kind = 'telegram' | 'phone'
 type Proof = 'password' | 'email_code' | 'phone_code'

@@ -31,7 +31,11 @@ describe('phone through the Telegram bot', () => {
     const user = await createUser()
     const methods = await api('GET', '/v1/auth/methods', auth(user))
     expect(methods.body).toEqual({ phone: null, email: `@${user.telegram}`, telegram: user.telegram, hasPassword: true })
-    expect((await api('GET', '/v1/auth/phone/config')).body.regions).toContainEqual({ region: 'RU' })
+    const regions = (await api('GET', '/v1/auth/phone/config')).body.regions
+    // every country of the web client's list, the CIS first
+    expect(regions).toHaveLength(240)
+    expect(regions[0]).toEqual({ region: 'RU' })
+    expect(regions).toContainEqual({ region: 'AD' })
 
     const phone = newPhone()
     const unshared = await api('POST', '/v1/auth/phone/attach', { ...auth(user), body: { phone, captcha: 'x' } })
