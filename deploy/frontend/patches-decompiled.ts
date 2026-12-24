@@ -1,6 +1,6 @@
 /**
  * Part of the openitd changes of ./patches.ts for itd-frontend/decompiled (the readable copy of the bundle):
- * the login form, the bot hints, the shop and НУКСТА. Nothing is built from decompiled/, so the rest (phone,
+ * the login form, the bot hints, the shop and НУКСТА. Nothing is built from decompiled/, so the rest (the
  * settings, sign-up form) lives only in raw/.
  */
 import type { Patch } from './patches'

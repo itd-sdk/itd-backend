@@ -245,7 +245,8 @@ export function presentMe(user: UserRecord, account: { telegram: string; roles: 
     messageAccess: user.messageAccess,
     isPrivate: user.isPrivate,
     showLastSeen: user.showLastSeen,
-    isPhoneVerified: user.phoneVerified,
+    // openitd has no phone numbers: nothing to verify (false makes the client ask for a number)
+    isPhoneVerified: true,
     // there is no subscription: everything is available to everyone. itd-sdk requires the object and the web client
     // reads isActive to allow videos and picture avatars
     subscription: { isActive: true, expiresAt: null, autoRenewal: false },

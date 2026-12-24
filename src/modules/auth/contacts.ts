@@ -6,31 +6,20 @@ import { accounts, contactChanges, sessions } from '../../db/schema'
 import { ApiError, badRequest, conflict, notFound } from '../../lib/errors'
 import { randomOtp, randomToken, safeEqual, sha256 } from '../../lib/crypto'
 import { hashPassword, isValidPassword, verifyPassword } from '../../lib/password'
-import {
-  assertTelegram,
-  findPhoneChat,
-  findTelegramChat,
-  normalizePhone,
-  normalizeTelegram,
-  otpMessage,
-  requirePhoneChat,
-  requireTelegramChat,
-  sendTelegram
-} from '../../lib/telegram'
+import { assertTelegram, findTelegramChat, normalizeTelegram, otpMessage, requireTelegramChat, sendTelegram } from '../../lib/telegram'
 import { logger } from '../../lib/logger'
 import { authPlugin } from '../../plugins/auth'
 import { contextPlugin } from '../../plugins/context'
 import { redis, rk } from '../../redis'
 import { enforceActionLimit } from '../../services/rate-limit'
-import { adoptBotPhone, describeClient, dropFlow, type Flow, findAccount, findAccountByPhone, findAccountByTelegram, startFlow } from './service'
+import { describeClient, dropFlow, type Flow, findAccount, findAccountByTelegram, startFlow } from './service'
 
 /*
- * Ways to sign in, as the web client's «Безопасность» settings show them: the phone, the "email" (here the
- * Telegram username, the main login) and the password. Codes always go through the Telegram bot: a phone is
- * proven by the Telegram account that shared it with the bot («Поделиться номером»).
+ * Ways to sign in, as the web client's «Безопасность» settings show them: the "email" (here the Telegram
+ * username, the only login) and the password; openitd has no phone numbers. Codes always go through the bot.
  *
- * A change of the phone or the Telegram is confirmed twice: a code on the new one, then a proof that the owner
- * asked for it (the password, a code on the current Telegram or phone) or a WAIT_DAYS delay.
+ * A change of the Telegram is confirmed twice: a code on the new Telegram, then a proof that the owner asked
+ * for it (the password, a code on the current Telegram) or a WAIT_DAYS delay.
  */
 
 const WAIT_DAYS = 7
@@ -38,30 +27,10 @@ const COOLDOWN_MS = 24 * 60 * 60_000
 const CHANGE_TTL_SECONDS = 30 * 60
 // the web client accepts sms, calls and "push"; a Telegram message is the push here
 const DELIVERY = { type: 'push', channel: 'push', codeLength: 6 } as const
-// phone formats the web client can enter
-// numbers are checked by the Telegram bot, so any country works: the web client's country list (it shows only
-// the regions listed here that it knows), the CIS first
-const REGIONS = [
-  'ru by kz am az kg md tj tm uz ge ua',
-  'ac ad ae af ag ai al ao ar as at au aw ax ba bb bd be bf bg bh bi bj bl bm',
-  'bn bo bq br bs bt bw bz ca cc cd cf cg ch ci ck cl cm co cr cu cv cw cx cy',
-  'cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd gf gg',
-  'gh gi gl gm gn gp gq gr gt gu gw gy hk hn hr ht hu id ie il im io iq is it',
-  'je jm jo jp ke kh ki km kn kp kr kw ky la lb lc li lr ls lt lu lv ly ma mc',
-  'me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng',
-  'ni nl no np nr nu nz om pa pe pf pg ph pl pm pr ps pt pw py qa re ro rs rw',
-  'sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz ta tc td tg',
-  'th tk tl tn to tr tt tv tw tz ug us uy va vc ve vg vi vn vu wf ws xk ye yt',
-  'za zm zw'
-]
-  .join(' ')
-  .split(' ')
 
-type Kind = 'telegram' | 'phone'
-type Proof = 'password' | 'email_code' | 'phone_code'
+type Proof = 'password' | 'email_code'
 type Change = {
   accountId: string
-  kind: Kind
   value: string
   chatId: string
   proofs: Proof[]
@@ -73,14 +42,12 @@ type Change = {
 
 const changeKey = (token: string) => rk('contact-change', token)
 const telegramLabel = (username: string) => `@${username}`
-// the client calls the Telegram "email": kinds and errors keep the client's names
-const clientKind = (kind: Kind) => (kind === 'telegram' ? 'email' : 'phone')
 
-export const isContactFlow = (flow: Flow) => flow.purpose === 'attach_phone' || flow.purpose === 'change_phone' || flow.purpose === 'change_telegram'
+export const isContactFlow = (flow: Flow) => flow.purpose === 'change_telegram'
 
-/** Delivery info the client expects with a phone code */
+/** Delivery info the client expects with the code of a change */
 export function contactDelivery(flow: Flow) {
-  if (!isContactFlow(flow) && flow.purpose !== 'phone_entry') return {}
+  if (!isContactFlow(flow)) return {}
   return { delivery: DELIVERY, retryIn: Math.max(0, Math.ceil(config.auth.otpResendCooldown - (Date.now() - flow.sentAt) / 1000)) }
 }
 
@@ -90,15 +57,13 @@ const requireLoaded = async (accountId: string) => {
   return account
 }
 
-async function assertFree(kind: Kind, value: string, accountId: string) {
-  const owner = kind === 'telegram' ? await findAccountByTelegram(value) : await findAccountByPhone(value)
-  if (owner && owner.id !== accountId) {
-    throw conflict(kind === 'telegram' ? 'Этот Telegram уже привязан к другому аккаунту' : 'Этот номер уже привязан к другому аккаунту', 'IDENTIFIER_TAKEN')
-  }
+async function assertFree(telegram: string, accountId: string) {
+  const owner = await findAccountByTelegram(telegram)
+  if (owner && owner.id !== accountId) throw conflict('Этот Telegram уже привязан к другому аккаунту', 'IDENTIFIER_TAKEN')
 }
 
 /** A new change waits for the previous one, and for a day after a cancelled one */
-async function assertCanChange(accountId: string, kind: Kind) {
+async function assertCanChange(accountId: string) {
   const [open] = await db
     .select({ id: contactChanges.id })
     .from(contactChanges)
@@ -108,21 +73,18 @@ async function assertCanChange(accountId: string, kind: Kind) {
   const [recent] = await db
     .select({ id: contactChanges.id })
     .from(contactChanges)
-    .where(and(eq(contactChanges.accountId, accountId), eq(contactChanges.kind, kind), gt(contactChanges.canceledAt, new Date(Date.now() - COOLDOWN_MS))))
+    .where(and(eq(contactChanges.accountId, accountId), gt(contactChanges.canceledAt, new Date(Date.now() - COOLDOWN_MS))))
     .limit(1)
   if (recent) throw new ApiError(429, 'CHANGE_COOLDOWN', 'Новую смену можно начать через сутки после отмены')
 }
 
-async function applyChange(accountId: string, kind: Kind, value: string, chatId: string | null) {
-  await assertFree(kind, value, accountId)
+async function applyChange(accountId: string, telegram: string, chatId: string | null) {
+  await assertFree(telegram, accountId)
   const before = await requireLoaded(accountId)
-  await db
-    .update(accounts)
-    .set(kind === 'telegram' ? { telegram: value, telegramChatId: chatId, updatedAt: new Date() } : { phone: value, updatedAt: new Date() })
-    .where(eq(accounts.id, accountId))
+  await db.update(accounts).set({ telegram, telegramChatId: chatId, updatedAt: new Date() }).where(eq(accounts.id, accountId))
   // the previous Telegram learns about it: a change it did not ask for is visible at once
-  if (kind === 'telegram' && before.telegramChatId && before.telegramChatId !== chatId) {
-    await sendTelegram(before.telegramChatId, `Telegram вашего аккаунта ИТД сменён на ${telegramLabel(value)}. Если это были не вы, войдите и смените пароль.`, 7 * 86400)
+  if (before.telegramChatId && before.telegramChatId !== chatId) {
+    await sendTelegram(before.telegramChatId, `Telegram вашего аккаунта ИТД сменён на ${telegramLabel(telegram)}. Если это были не вы, войдите и смените пароль.`, 7 * 86400)
   }
 }
 
@@ -141,7 +103,7 @@ export async function applyDueChanges(accountId?: string) {
     )
   for (const change of due) {
     try {
-      await applyChange(change.accountId, change.kind, change.newValue, change.newChatId)
+      await applyChange(change.accountId, change.newValue, change.newChatId)
       await db.update(contactChanges).set({ appliedAt: new Date() }).where(eq(contactChanges.id, change.id))
     } catch (error) {
       // taken in the meantime: the request is dropped
@@ -164,35 +126,15 @@ async function saveChange(token: string, change: Change) {
   await redis.set(changeKey(token), JSON.stringify(change), 'EX', Math.max(ttl, 1))
 }
 
-/** The code on the new phone / Telegram is right: attach it, or open the proof step of a change */
+/** The code on the new Telegram is right: open the proof step of the change */
 export async function verifyContactFlow(flowToken: string, flow: Flow) {
   const account = await requireLoaded(flow.accountId!)
   await dropFlow(flowToken)
-  if (flow.purpose === 'attach_phone') {
-    await assertFree('phone', flow.phone!, account.id)
-    await db.update(accounts).set({ phone: flow.phone!, updatedAt: new Date() }).where(eq(accounts.id, account.id))
-    return { success: true }
-  }
-  const kind: Kind = flow.purpose === 'change_phone' ? 'phone' : 'telegram'
-  const proofs: Proof[] = [...(account.passwordHash ? (['password'] as const) : []), 'email_code', ...(account.phone ? (['phone_code'] as const) : [])]
+  const proofs: Proof[] = [...(account.passwordHash ? (['password'] as const) : []), 'email_code']
   const changeToken = randomToken(24)
-  const change: Change = { accountId: account.id, kind, value: kind === 'phone' ? flow.phone! : flow.newTelegram!, chatId: flow.chatId!, proofs }
+  const change: Change = { accountId: account.id, value: flow.newTelegram!, chatId: flow.chatId!, proofs }
   await redis.set(changeKey(changeToken), JSON.stringify(change), 'EX', CHANGE_TTL_SECONDS)
   return { success: true, mode: 'change', changeToken, proofs, waitDays: WAIT_DAYS }
-}
-
-const flowAnswer = (flowToken: string, otp: string) => ({
-  flowToken,
-  delivery: DELIVERY,
-  retryIn: config.auth.otpResendCooldown,
-  expiresIn: config.auth.otpTtl,
-  ...(config.auth.exposeOtp ? { otp } : {})
-})
-
-function phoneOf(value: string | undefined) {
-  const phone = normalizePhone(value ?? '')
-  if (!phone) throw badRequest('Проверьте номер телефона', 'INVALID_PHONE')
-  return phone
 }
 
 const ChangeToken = t.String({ maxLength: 64 })
@@ -202,63 +144,17 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
   .use(contextPlugin)
   .use(authPlugin)
 
-  .get('/phone/config', () => ({ regions: REGIONS.map((region) => ({ region: region.toUpperCase() })) }), {
-    detail: { summary: 'Phone regions the settings accept' }
-  })
+  // no phone numbers: the client's phone forms get no regions to offer
+  .get('/phone/config', () => ({ regions: [] }), { detail: { summary: 'Phone regions (openitd: none, there are no phone numbers)' } })
 
   .get(
     '/methods',
     async ({ auth }) => {
       await applyDueChanges(auth.accountId)
-      const account = await adoptBotPhone(await requireLoaded(auth.accountId))
-      return { phone: account.phone, email: telegramLabel(account.telegram), telegram: account.telegram, hasPassword: !!account.passwordHash }
-    },
-    { account: true, detail: { summary: 'Ways to sign in: phone, Telegram (as `email`) and password' } }
-  )
-
-  .post(
-    '/phone/attach',
-    async ({ body, auth, userAgent, ip }) => {
-      const phone = phoneOf(body.phone)
-      await enforceActionLimit('otp', auth.accountId)
       const account = await requireLoaded(auth.accountId)
-      if (account.phone) throw conflict('К аккаунту уже привязан номер', 'ALREADY_ATTACHED')
-      await assertFree('phone', phone, account.id)
-      const chatId = await requirePhoneChat(phone)
-      const device = describeClient({ ip, country: null, deviceId: null, userAgent })
-      const { flowToken, otp } = await startFlow({ purpose: 'attach_phone', telegram: account.telegram, phone, chatId, device, accountId: account.id, passwordHash: null })
-      return flowAnswer(flowToken, otp)
+      return { phone: null, email: telegramLabel(account.telegram), telegram: account.telegram, hasPassword: !!account.passwordHash }
     },
-    {
-      account: true,
-      body: t.Object({ phone: t.String({ maxLength: 32 }), captcha: t.Optional(t.Unknown({ description: 'Captcha answer, ignored (openitd has no captcha)' })) }),
-      detail: { summary: 'Attach a phone; the code goes to the Telegram that shared the number with the bot' }
-    }
-  )
-
-  // the official server re-checks the profile here; a phone attached in openitd needs nothing more
-  .post('/phone/sync', () => ({ success: true }), { account: true })
-
-  .post(
-    '/phone/change',
-    async ({ body, auth, userAgent, ip }) => {
-      const phone = phoneOf(body.phone)
-      await enforceActionLimit('otp', auth.accountId)
-      const account = await requireLoaded(auth.accountId)
-      if (!account.phone) throw badRequest('Сначала привяжите номер', 'NOT_ATTACHED')
-      if (account.phone === phone) throw badRequest('Это ваш текущий номер', 'SAME_PHONE')
-      await assertFree('phone', phone, account.id)
-      await assertCanChange(account.id, 'phone')
-      const chatId = await requirePhoneChat(phone)
-      const device = describeClient({ ip, country: null, deviceId: null, userAgent })
-      const { flowToken, otp } = await startFlow({ purpose: 'change_phone', telegram: account.telegram, phone, chatId, device, accountId: account.id, passwordHash: null })
-      return flowAnswer(flowToken, otp)
-    },
-    {
-      account: true,
-      body: t.Object({ phone: t.String({ maxLength: 32 }), captcha: t.Optional(t.Unknown({ description: 'Captcha answer, ignored (openitd has no captcha)' })) }),
-      detail: { summary: 'Start a phone change (code to the new number’s Telegram)' }
-    }
+    { account: true, detail: { summary: 'Ways to sign in: Telegram (as `email`) and password' } }
   )
 
   .post(
@@ -270,7 +166,7 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
       const account = await requireLoaded(auth.accountId)
       if (account.telegram === telegram) throw badRequest('Это ваш текущий Telegram', 'SAME_EMAIL')
       if (await findAccountByTelegram(telegram)) throw conflict('Этот Telegram уже привязан к другому аккаунту', 'EMAIL_TAKEN')
-      await assertCanChange(account.id, 'telegram')
+      await assertCanChange(account.id)
       const chatId = await requireTelegramChat(telegram)
       const device = describeClient({ ip, country: null, deviceId: null, userAgent })
       const { flowToken, otp } = await startFlow({
@@ -296,7 +192,7 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
     throw conflict('К аккаунту уже привязан Telegram', 'ALREADY_ATTACHED')
   }, { account: true })
 
-  // accounts created by phone start without a password
+  // accounts created by phone before phones were removed may still have no password
   .post(
     '/set-password',
     async ({ body, auth }) => {
@@ -317,34 +213,25 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
     async ({ body, auth }) => {
       const change = await loadChange(body.changeToken, auth.accountId)
       const method = body.method as Proof
-      if (!change.proofs.includes(method) || method === 'password') throw badRequest('Этот способ сейчас недоступен', 'PROOF_NOT_AVAILABLE')
+      if (method !== 'email_code' || !change.proofs.includes(method)) throw badRequest('Этот способ сейчас недоступен', 'PROOF_NOT_AVAILABLE')
       if (change.proofSentAt && Date.now() - change.proofSentAt < config.auth.otpResendCooldown * 1000) {
         throw new ApiError(429, 'RATE_LIMIT_EXCEEDED', 'Подождите перед повторной отправкой кода', {
           retryIn: Math.ceil(config.auth.otpResendCooldown - (Date.now() - change.proofSentAt) / 1000)
         })
       }
       const account = await requireLoaded(auth.accountId)
-      const chatId =
-        method === 'email_code'
-          ? (account.telegramChatId ?? (await findTelegramChat(account.telegram)))
-          : account.phone
-            ? await findPhoneChat(account.phone)
-            : null
+      const chatId = account.telegramChatId ?? (await findTelegramChat(account.telegram))
       if (!chatId) throw badRequest('Этот способ сейчас недоступен', 'PROOF_NOT_AVAILABLE')
       const otp = randomOtp()
       Object.assign(change, { proofMethod: method, proofHash: sha256(`${body.changeToken}:${otp}`), proofAttempts: 0, proofSentAt: Date.now() })
       await saveChange(body.changeToken, change)
       await sendTelegram(chatId, otpMessage(otp, 'proof'), config.auth.otpTtl)
-      return {
-        sentTo: method === 'email_code' ? telegramLabel(account.telegram) : account.phone,
-        delivery: DELIVERY,
-        ...(config.auth.exposeOtp ? { otp } : {})
-      }
+      return { sentTo: telegramLabel(account.telegram), delivery: DELIVERY, ...(config.auth.exposeOtp ? { otp } : {}) }
     },
     {
       account: true,
       body: t.Object({ changeToken: ChangeToken, method: t.String({ maxLength: 32 }) }),
-      detail: { summary: 'Send a code to the current Telegram or phone to prove the change' }
+      detail: { summary: 'Send a code to the current Telegram to prove the change' }
     }
   )
 
@@ -368,7 +255,7 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
         }
       }
       await redis.del(changeKey(body.changeToken))
-      await applyChange(account.id, change.kind, change.value, change.kind === 'telegram' ? change.chatId : account.telegramChatId)
+      await applyChange(account.id, change.value, change.chatId)
       return { success: true }
     },
     {
@@ -383,21 +270,14 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
     async ({ body, auth }) => {
       const change = await loadChange(body.changeToken, auth.accountId)
       const account = await requireLoaded(auth.accountId)
-      await assertCanChange(account.id, change.kind)
+      await assertCanChange(account.id)
       const appliesAt = new Date(Date.now() + WAIT_DAYS * 86400_000)
-      await db.insert(contactChanges).values({
-        accountId: account.id,
-        kind: change.kind,
-        newValue: change.value,
-        newChatId: change.kind === 'telegram' ? change.chatId : null,
-        appliesAt
-      })
+      await db.insert(contactChanges).values({ accountId: account.id, kind: 'telegram', newValue: change.value, newChatId: change.chatId, appliesAt })
       await redis.del(changeKey(body.changeToken))
       if (account.telegramChatId) {
-        const what = change.kind === 'telegram' ? `Telegram на ${telegramLabel(change.value)}` : `номер на ${change.value}`
         await sendTelegram(
           account.telegramChatId,
-          `Запрошена смена: ${what}. Она применится через ${WAIT_DAYS} дней. Если это были не вы, отмените её в настройках («Безопасность») и смените пароль.`,
+          `Запрошена смена: Telegram на ${telegramLabel(change.value)}. Она применится через ${WAIT_DAYS} дней. Если это были не вы, отмените её в настройках («Безопасность») и смените пароль.`,
           WAIT_DAYS * 86400
         )
       }
@@ -420,10 +300,11 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
         .where(and(eq(contactChanges.accountId, auth.accountId), isNull(contactChanges.canceledAt), isNull(contactChanges.appliedAt)))
         .orderBy(desc(contactChanges.createdAt))
       return {
+        // the client calls the Telegram "email"
         requests: rows.map((row) => ({
           id: row.id,
-          kind: clientKind(row.kind),
-          newIdentifier: row.kind === 'telegram' ? telegramLabel(row.newValue) : row.newValue,
+          kind: 'email',
+          newIdentifier: telegramLabel(row.newValue),
           appliesAt: row.appliesAt.toISOString(),
           createdAt: row.createdAt.toISOString()
         }))
@@ -451,4 +332,3 @@ export const contactsModule = new Elysia({ tags: ['Auth'] })
     },
     { account: true, params: t.Object({ id: t.String({ format: 'uuid' }) }), detail: { summary: 'Cancel a waiting change' } }
   )
-

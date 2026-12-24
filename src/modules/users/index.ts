@@ -101,7 +101,8 @@ export const usersModule = new Elysia({ tags: ['Users'] })
               avatar: profile.avatar,
               verified: profile.verified,
               bio: profile.bio,
-              isPhoneVerified: profile.phoneVerified,
+              // openitd has no phone numbers: nothing to verify (false makes the client ask for a number)
+              isPhoneVerified: true,
               roles
             }
           : null,

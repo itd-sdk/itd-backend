@@ -5,22 +5,19 @@ in Redis and this bot delivers them. Contract (shared REDIS_URL / REDIS_PREFIX w
   <prefix>tg:chats      hash  username (lowercase, no @) -> chat id
   <prefix>tg:usernames  hash  chat id -> username
   <prefix>tg:outbox     list  JSON {"chatId", "text", "expiresAt"} (ms), RPUSH by the backend
-  <prefix>tg:phones     hash  phone (+digits) -> chat id, from «Поделиться номером» (own contact only)
-  <prefix>tg:chatphones hash  chat id -> phone
 """
 import asyncio
 import json
 import logging
 import os
-import re
 import time
 
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType, ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
-from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import BotCommand, KeyboardButton, Message, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from aiogram.filters import CommandStart
+from aiogram.types import BotCommand, Message, ReplyKeyboardRemove
 from redis.asyncio import Redis
 
 BOT_TOKEN = os.environ['BOT_TOKEN']
@@ -31,17 +28,15 @@ SITE_URL = os.getenv('SITE_URL', '').rstrip('/')
 CHATS = f'{PREFIX}tg:chats'
 USERNAMES = f'{PREFIX}tg:usernames'
 OUTBOX = f'{PREFIX}tg:outbox'
-PHONES = f'{PREFIX}tg:phones'
-CHAT_PHONES = f'{PREFIX}tg:chatphones'
+# phone numbers once shared with the bot; openitd no longer has phones, so they are deleted on start
+LEGACY_PHONE_KEYS = (f'{PREFIX}tg:phones', f'{PREFIX}tg:chatphones')
 
 log = logging.getLogger('openitd-bot')
 redis = Redis.from_url(REDIS_URL, decode_responses=True)
 dp = Dispatcher()
 
-SHARE_PHONE = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text='📱 Поделиться номером', request_contact=True)]],
-    resize_keyboard=True,
-)
+# removes the «Поделиться номером» button left from when the bot linked phone numbers
+NO_KEYBOARD = ReplyKeyboardRemove()
 
 NO_USERNAME = (
     'У вашего аккаунта Telegram нет имени пользователя (@username).\n\n'
@@ -69,62 +64,17 @@ def site() -> str:
     return f' {SITE_URL}' if SITE_URL else ''
 
 
-PHONE_HINT = (
-    'Номер телефона необязателен. Если хотите входить и по нему, нажмите «Поделиться номером» — '
-    'он привяжется к аккаунту ИТД с этим Telegram.'
-)
-
-
-async def ask_phone(message: Message) -> None:
-    await message.answer(PHONE_HINT, reply_markup=SHARE_PHONE)
-
-
 @dp.message(CommandStart())
-async def on_start(message: Message, command: CommandObject) -> None:
+async def on_start(message: Message) -> None:
     username = await link(message)
-    # t.me/<bot>?start=phone: the «Привязать» button of the site settings
-    if command.args == 'phone':
-        await ask_phone(message)
-        return
     if username is None:
-        await message.answer(NO_USERNAME)
+        await message.answer(NO_USERNAME, reply_markup=NO_KEYBOARD)
         return
     await message.answer(
         f'Готово! Telegram <b>@{username}</b> подключён.\n\n'
         f'Вернитесь на сайт{site()} и укажите ник <b>@{username}</b> — '
-        'коды для регистрации и входа будут приходить сюда.\n\n'
-        'Номер телефона необязателен; привязать его можно командой /phone.'
-    )
-
-
-@dp.message(Command('phone'))
-async def on_phone(message: Message) -> None:
-    await link(message)
-    await ask_phone(message)
-
-
-@dp.message(F.contact)
-async def on_contact(message: Message) -> None:
-    """Remembers which chat a phone belongs to; only the sender's own contact counts."""
-    contact, user = message.contact, message.from_user
-    if message.chat.type != ChatType.PRIVATE or user is None or contact is None:
-        return
-    if contact.user_id != user.id:
-        await message.answer('Можно привязать только свой номер: нажмите кнопку «Поделиться номером».', reply_markup=SHARE_PHONE)
-        return
-    phone = '+' + re.sub(r'\D', '', contact.phone_number)
-    chat_id = str(message.chat.id)
-    previous = await redis.hget(CHAT_PHONES, chat_id)
-    if previous and previous != phone and await redis.hget(PHONES, previous) == chat_id:
-        await redis.hdel(PHONES, previous)
-    await redis.hset(PHONES, phone, chat_id)
-    await redis.hset(CHAT_PHONES, chat_id, phone)
-    await link(message)
-    await message.answer(
-        f'Номер <b>{phone}</b> привязан к этому Telegram.\n\n'
-        f'Если у вас есть аккаунт ИТД{site()} с этим Telegram, номер появится в «Настройки» → «Безопасность» → '
-        '«Телефон», и по нему можно будет входить. Если аккаунта нет — зарегистрируйтесь по номеру, коды будут приходить сюда.',
-        reply_markup=ReplyKeyboardRemove(),
+        'коды для регистрации и входа будут приходить сюда.',
+        reply_markup=NO_KEYBOARD,
     )
 
 
@@ -132,9 +82,9 @@ async def on_contact(message: Message) -> None:
 async def on_message(message: Message) -> None:
     username = await link(message)
     if username is None:
-        await message.answer(NO_USERNAME)
+        await message.answer(NO_USERNAME, reply_markup=NO_KEYBOARD)
         return
-    await message.answer(f'Я присылаю коды для входа в ИТД{site()}. Ваш ник для сайта: <b>@{username}</b>. Привязать номер телефона: /phone.')
+    await message.answer(f'Я присылаю коды для входа в ИТД{site()}. Ваш ник для сайта: <b>@{username}</b>.', reply_markup=NO_KEYBOARD)
 
 
 async def deliver(bot: Bot) -> None:
@@ -180,10 +130,8 @@ async def deliver(bot: Bot) -> None:
 async def main() -> None:
     logging.basicConfig(level=os.getenv('LOG_LEVEL', 'INFO'), format='%(asctime)s %(levelname)s %(name)s: %(message)s')
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    await bot.set_my_commands([
-        BotCommand(command='start', description='Подключить Telegram к ИТД'),
-        BotCommand(command='phone', description='Привязать номер телефона'),
-    ])
+    await bot.set_my_commands([BotCommand(command='start', description='Подключить Telegram к ИТД')])
+    await redis.delete(*LEGACY_PHONE_KEYS)
     worker = asyncio.create_task(deliver(bot))
     try:
         await dp.start_polling(bot)

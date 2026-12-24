@@ -1,6 +1,6 @@
 /**
- * openitd changes to the official web client: a Telegram username (or a phone shared with the bot) instead of an
- * email, hints about the bot that sends the codes, no captcha step, no shop or НУКСТА.
+ * openitd changes to the official web client: a Telegram username instead of an email, hints about the bot that
+ * sends the codes, no phone numbers, no captcha step, no shop or НУКСТА.
  *
  * Every patch is idempotent: it counts as applied when the original code matches (and gets replaced) or
  * when the patched code is already there, so the same list works on itd-frontend `main` and `openitd`.
@@ -20,12 +20,10 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
   const bot = botUsername.trim().replace(/^@/, '')
   const botErrors = () =>
     [
-      ['PHONE_NOT_SHARED', `Сначала откройте бота @${bot} и нажмите «Поделиться номером» с этим номером.`],
       ['TELEGRAM_NOT_STARTED', `Откройте бота @${bot} с этого Telegram и нажмите «Старт».`],
       ['TELEGRAM_USERNAME_REQUIRED', `Задайте имя пользователя в настройках Telegram и отправьте боту @${bot} /start.`],
       ['INVALID_TELEGRAM', 'Проверьте ник в Telegram.'],
-      ['INVALID_PHONE', 'Проверьте номер телефона.'],
-      ['IDENTIFIER_TAKEN', 'Этот номер или Telegram уже привязан к другому аккаунту.']
+      ['IDENTIFIER_TAKEN', 'Этот Telegram уже привязан к другому аккаунту.']
     ]
       .map(([code, message]) => `${code}:${JSON.stringify(message)},`)
       .join('')
@@ -86,7 +84,6 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
       field('Код из Telegram', '{name:"otp",inputMode:"numeric",autoComplete:"one-time-code",maxLength:8}') + '}),' +
       `${h}("p",{className:__pa.error,role:"alert","data-error":!0,hidden:!0}),` +
       `${h}(__Btn,{type:"submit",fullWidth:!0,size:"lg",children:"Продолжить"})]}),` +
-      `${h}("p",{className:__pa.terms,children:["Номер телефона необязателен. ",${h}("a",{href:"/register?phone",children:"Зарегистрироваться по номеру"})]}),` +
       `${h}("p",{className:__pa.terms,children:["Есть аккаунт? ",${h}("a",{href:"/login",children:"Войти"})]}),` +
       `${h}("p",{className:__pa.terms,children:["Регистрируясь, вы подтверждаете, что прочитали ",${h}("a",{href:"/privacy",target:"_blank",rel:"noopener noreferrer",children:"информацию о проекте"}),"."]})` +
       `]})}`
@@ -96,24 +93,23 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
     {
       name: 'login field: Telegram instead of E-Mail',
       find: /children:"E-Mail"\}\),(\w+)\("input",\{type:"email"/g,
-      replace: (_, h) => `children:"Telegram или телефон"}),${h}("input",{type:"text",autoComplete:"username",autoCapitalize:"off",spellcheck:false`,
+      replace: (_, h) => `children:"Ник в Telegram"}),${h}("input",{type:"text",autoComplete:"username",autoCapitalize:"off",spellcheck:false`,
       // the @ prefix patch wraps the input afterwards, so only the label is left to recognize
-      done: /children:"Telegram или телефон"\}\)/
+      done: /children:"Ник в Telegram"\}\),/
     },
     text('ilya@gmail\\.com', '@username', 'login placeholder'),
     {
-      // "@" is a fixed prefix on the left (like Flutter's prefixIcon): it cannot be erased, and a typed one is dropped;
-      // it hides while a phone number is typed (+ or a digit first)
+      // "@" is a fixed prefix on the left (like Flutter's prefixIcon): it cannot be erased, and a typed one is dropped
       name: 'login field: @ prefix',
       find: /(\w+)\("input",\{type:"text",autoComplete:"username",autoCapitalize:"off",spellcheck:false,className:(`[^`]*`),value:([\w$]+),onInput:([\w$]+=>\{[^}]*\}),placeholder:"@username",disabled:([\w$]+)\}\)/g,
       replace: (_, h, cls, value, onInput, disabled) =>
         `${h}("div",{style:{position:"relative"},children:[` +
-        `!/^[+\\d]/.test(${value})&&${h}("span",{"aria-hidden":"true",style:{position:"absolute",left:17,top:"50%",transform:"translateY(-50%)",fontSize:16,lineHeight:1,color:"var(--text-secondary)",pointerEvents:"none"},children:"@"}),` +
-        `${h}("input",{type:"text",autoComplete:"username",autoCapitalize:"off",spellcheck:false,className:${cls},style:{paddingLeft:/^[+\\d]/.test(${value})?16:35},value:${value},` +
-        `onInput:ev=>{ev.target.value=ev.target.value.replace(/^@+/,"");(${onInput})(ev)},placeholder:"username или +7…",disabled:${disabled}})]})`,
-      done: /placeholder:"username или \+7…",disabled:/
+        `${h}("span",{"aria-hidden":"true",style:{position:"absolute",left:17,top:"50%",transform:"translateY(-50%)",fontSize:16,lineHeight:1,color:"var(--text-secondary)",pointerEvents:"none"},children:"@"}),` +
+        `${h}("input",{type:"text",autoComplete:"username",autoCapitalize:"off",spellcheck:false,className:${cls},style:{paddingLeft:35},value:${value},` +
+        `onInput:ev=>{ev.target.value=ev.target.value.replace(/^@+/,"");(${onInput})(ev)},placeholder:"username",disabled:${disabled}})]})`,
+      done: /style:\{paddingLeft:35\},value:[\w$]+,onInput:/
     },
-    text('Введите email', 'Введите ник в Telegram или номер', 'empty login message'),
+    text('Введите email', 'Введите ник в Telegram', 'empty login message'),
     text('Неверный email или пароль', 'Неверный ник Telegram или пароль', 'invalid credentials message'),
     text('Аккаунт с таким email не найден', 'Аккаунт с таким Telegram не найден', 'unknown account message'),
     text('Введите корректный email', 'Введите корректный ник Telegram', 'invalid login message'),
@@ -124,6 +120,13 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
       replace: (_, h, c) =>
         `${h}("h1",{className:${c}.title,children:"Вход"}),${h}("p",{className:${c}.subtitle,children:["Введите ник в Telegram и пароль. Код для входа пришлёт бот ",${link(h!)},"."]})`,
       done: /"Введите ник в Telegram и пароль\. Код для входа пришлёт бот "/
+    },
+    {
+      // no phone numbers: the button that opens the phone sign-in is dropped
+      name: 'sign-in: no phone button',
+      find: /,([\w$]+)\([\w$]+,\{variant:"secondary",fullWidth:!0,size:"lg",style:\{marginTop:12\},onClick:\(\)=>[\w$]+\(!0\),disabled:[\w$]+,children:"Войти по номеру телефона"\}\)/g,
+      replace: () => ',null/*openitd: no phone sign-in*/',
+      done: /null\/\*openitd: no phone sign-in\*\//
     },
     {
       name: 'password recovery subtitle',
@@ -226,51 +229,11 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
       done: /\.uploadFormData\("\/files\/banner-image",/
     },
     {
-      // no ITD copyright and legal documents: the page about this copy, the project's channel and its author instead
-      name: 'sidebar: project links instead of legal ones',
+      // no ITD copyright and legal documents: the page about this copy instead
+      name: 'sidebar: project link instead of legal ones',
       find: /([\w$]+)\("ul",\{className:([\w$]+)\.legalLinks,children:\[\1\("li",\{children:\1\("a",\{href:"https:\/\/статус\.итд\.com"[\s\S]*?children:"Политика Cookies"\}\)\}\)\]\}\),\1\("span",\{className:\2\.copyright,children:"© 2026 ООО «ИТД»"\}\)/g,
-      replace: (_, h, c) => {
-        const link = (href: string, text: string) => `${h}("li",{children:${h}("a",{href:"${href}",target:"_blank",rel:"noopener noreferrer",children:"${text}"})})`
-        return (
-          `${h}("ul",{className:${c}.legalLinks,children:[${h}("li",{children:${h}("a",{href:"/privacy",children:"О проекте"})}),` +
-          `${link('https://t.me/openitd', 'Наш Telegram')}]})`
-        )
-      },
-      done: /children:"О проекте"\}\)\}\),[\w$]+\("li",\{children:[\w$]+\("a",\{href:"https:\/\/t\.me\/openitd"/
-    },
-    // ---- phone sign-in and sign-up (the code comes from the bot, to the Telegram that shared the number)
-    say(
-      'Создайте аккаунт по номеру телефона. Номер подтвердим проверочным кодом.',
-      `Откройте бота ${botLink}, нажмите «Старт» и «Поделиться номером», затем введите этот номер. Код придёт в Telegram, ник для аккаунта возьмём оттуда.`
-    ),
-    say('Войдите или создайте аккаунт. Номер подтвердим проверочным кодом.', `Введите номер, которым вы поделились с ботом ${botLink}. Код придёт в Telegram.`),
-    say('Код отправлен в приложение ИТД.', `Код отправлен в Telegram, в чат с ботом ${botLink}.`),
-    say('Облачный пароль', 'Пароль'),
-    say('Для этого аккаунта включена дополнительная защита.', 'Введите пароль от аккаунта.'),
-    say('Неверный облачный пароль.', 'Неверный пароль.'),
-    say('Восстановить через почту', 'Восстановить по нику Telegram'),
-    say('Вернуться ко входу по почте', 'Вернуться ко входу по нику'),
-    // ---- attaching a phone (the dialog of the main bundle) and the code channel: "push" is a Telegram message
-    say(
-      'Позвоним и сразу сбросим. Подтвердите номер, чтобы публиковать посты, оставлять комментарии и писать в чатах.',
-      `Сначала откройте бота ${botLink} и нажмите «Поделиться номером». Затем введите тот же номер — код придёт в Telegram.`
-    ),
-    say('Получить звонок', 'Получить код'),
-    say('Позвонить снова', 'Отправить код снова'),
-    say('Звонок бесплатный. Номер не появится в профиле.', 'Номер не появится в профиле.'),
-    template('Повторный звонок через ${} с', 'Повторная отправка через ${} с', 'text: phone resend timer'),
-    say('Отправили уведомление', 'Отправили код в Telegram'),
-    say('Посмотрите код в уведомлении на устройстве, где вы уже вошли в ИТД.', `Код пришёл в Telegram, которым вы поделились номером с ботом ${botLink}.`),
-    // changing the phone in the settings (two variants since December: with and without the messenger channel)
-    say('Запросите код, чтобы подтвердить новый номер.', `Сначала поделитесь этим номером с ботом ${botLink}: код придёт в тот Telegram.`),
-    say('Подтвердите новый номер звонком.', `Сначала поделитесь этим номером с ботом ${botLink}: код придёт в тот Telegram.`),
-    {
-      // the consent line of the phone forms links the user agreement, which openitd does not have: the project page
-      name: 'phone forms: consent links the project page',
-      find: /"Нажимая кнопку вы соглашаетесь с ",([\w$]+)\("a",\{href:[^,]+,target:"_blank",rel:"noopener noreferrer",children:"Пользовательским соглашением"\}\)," и ознакомлены с ",\1\("a",\{href:([^,]+),target:"_blank",rel:"noopener noreferrer",children:"Политикой конфиденциальности"\}\)/g,
-      replace: (_, h, privacy) =>
-        `"Нажимая кнопку, вы соглашаетесь с ",${h}("a",{href:${privacy},target:"_blank",rel:"noopener noreferrer",children:"условиями проекта"})`,
-      done: /"Нажимая кнопку, вы соглашаетесь с ",[\w$]+\("a",\{href:[^,]+,target:"_blank",rel:"noopener noreferrer",children:"условиями проекта"\}\)/
+      replace: (_, h, c) => `${h}("ul",{className:${c}.legalLinks,children:[${h}("li",{children:${h}("a",{href:"/privacy",children:"О проекте"})})]})`,
+      done: /\.legalLinks,children:\[[\w$]+\("li",\{children:[\w$]+\("a",\{href:"\/privacy",children:"О проекте"\}\)\}\)\]\}\)/
     },
     // ---- settings: the "email" sign-in method is the Telegram username
     say('Почта', 'Telegram'),
@@ -295,13 +258,11 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
     say('Код из письма', 'Код из Telegram'),
     say('Неверный код. Проверьте письмо и попробуйте ещё раз.', 'Неверный код. Проверьте сообщение в Telegram и попробуйте ещё раз.'),
     say('Не удалось отправить письмо. Попробуйте ещё раз.', 'Не удалось отправить код. Попробуйте ещё раз.'),
-    say('Создайте пароль, чтобы входить по почте и по номеру без кода.', 'Создайте пароль, чтобы входить по нику Telegram и по номеру.'),
-    say('С паролем можно входить по почте и по номеру без кода.', 'С паролем можно входить по нику Telegram и по номеру.'),
-    say('Теперь можно входить с паролем по почте и по номеру.', 'Теперь можно входить с паролем по нику Telegram и по номеру.'),
+    say('Создайте пароль, чтобы входить по почте и по номеру без кода.', 'Создайте пароль, чтобы входить по нику Telegram.'),
+    say('С паролем можно входить по почте и по номеру без кода.', 'С паролем можно входить по нику Telegram.'),
+    say('Теперь можно входить с паролем по почте и по номеру.', 'Теперь можно входить с паролем по нику Telegram.'),
     template('Код на почту ${}', 'Код в Telegram ${}', 'text: proof by the Telegram'),
     template('Код на старую почту ${}', 'Код в текущий Telegram ${}', 'text: proof by the current Telegram'),
-    template('Код на старый номер ${}', 'Код в Telegram текущего номера ${}', 'text: proof by the current phone'),
-    template('Код на номер ${}', 'Код в Telegram номера ${}', 'text: proof by the phone'),
     {
       // the new value of the "email" is a Telegram username
       name: 'settings: Telegram field instead of email',
@@ -317,26 +278,14 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
     },
     // ---- error texts for the bot codes: the client shows its own text by code, the server message is dropped
     {
-      name: 'errors: phone sign-in',
-      find: /TOO_MANY_ATTEMPTS:"Слишком много попыток\. Попробуйте позже\.",(?!PHONE_NOT_SHARED:)/g,
-      replace: (m) => `${m}${botErrors()}`,
-      done: /TOO_MANY_ATTEMPTS:"[^"]*",PHONE_NOT_SHARED:/
-    },
-    {
-      name: 'errors: phone attach dialog',
-      find: /NO_CHANNEL_AVAILABLE:"Повторный звонок пока недоступен\. Попробуйте позже\.",(?!PHONE_NOT_SHARED:)/g,
-      replace: (m) => `${m}${botErrors()}`,
-      done: /NO_CHANNEL_AVAILABLE:"[^"]*",PHONE_NOT_SHARED:/
-    },
-    {
       name: 'errors: settings',
-      find: /SAME_PHONE:"Это ваш текущий номер\.",(?!PHONE_NOT_SHARED:)/g,
+      find: /SAME_PHONE:"Это ваш текущий номер\.",(?!TELEGRAM_NOT_STARTED:)/g,
       replace: (m) => `${m}${botErrors()}`,
-      done: /SAME_PHONE:"[^"]*",PHONE_NOT_SHARED:/
+      done: /SAME_PHONE:"[^"]*",TELEGRAM_NOT_STARTED:/
     },
     {
-      // the Telegram sign-up form (below) looks like the phone one: the phone form chunk also exports its styles,
-      // button and logo under fixed names (the bundle's own export names change with every build)
+      // the Telegram sign-up form (below) borrows the look of the client's phone form: that chunk also exports its
+      // styles, button and logo under fixed names (the bundle's own export names change with every build)
       name: 'phone form: shared pieces for the Telegram sign-up',
       find: /(className:([\w$]+)\.card,[\s\S]*?className:\2\.brand,children:[\w$]+\(([\w$]+),\{\}\)[\s\S]*?\(([\w$]+),\{type:"submit",fullWidth:!0,size:"lg"[\s\S]*)export\{([\w$]+) as P\}/g,
       replace: (_, code, styles, logo, button, phoneFlow) =>
@@ -344,32 +293,22 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
       done: /[\w$]+ as __pa,[\w$]+ as __Btn,[\w$]+ as __Logo\}/
     },
     {
-      // the phone is optional: /register signs up with a Telegram nick and a password (the code comes from the bot),
-      // the client's phone sign-up stays at /register?phone. Plain DOM handlers: the chunk has no React hooks
-      name: 'sign-up: Telegram nick, phone optional',
+      // /register signs up with a Telegram nick and a password (the code comes from the bot) instead of the
+      // client's phone sign-up. Plain DOM handlers: the chunk has no React hooks
+      name: 'sign-up: Telegram nick and password',
       find: /import\{u as ([\w$]+)\}from"(\.\/[\w-]+\.js)";import\{P as ([\w$]+)\}from"(\.\/[\w-]+\.js)";([\s\S]*?)function ([\w$]+)\(([\w$]+)\)\{return \1\(\3,\{intent:"sign-up"\}\)\}/g,
       replace: (_, h, main, phoneFlow, phoneFile, between, register, props) =>
         `import{u as ${h}}from"${main}";import{P as ${phoneFlow},__pa,__Btn,__Logo}from"${phoneFile}";${between}${telegramSignUp(h)}` +
-        `function ${register}(${props}){return new URLSearchParams(location.search).has("phone")?${h}(${phoneFlow},{intent:"sign-up"}):${h}(__TgSignUp,{})}`,
+        `function ${register}(${props}){return ${h}(__TgSignUp,{})}`,
       done: /function __TgSignUp\(\)/
     },
     {
-      name: 'sign-up by phone: link to the Telegram sign-up',
-      find: /children:\["Уже есть аккаунт\? ",([\w$]+)\("a",\{href:"\/login",children:"Войти"\}\)\]/g,
-      replace: (_, h) => `children:["Уже есть аккаунт? ",${h}("a",{href:"/login",children:"Войти"})," · ",${h}("a",{href:"/register",children:"Без номера, по нику Telegram"})]`,
-      done: /children:"Без номера, по нику Telegram"/
+      // no phone numbers: the «Телефон» row of the security settings is dropped
+      name: 'settings: no phone row',
+      find: /([\w$]+)\("div",\{className:([\w$]+)\.row,children:\[\1\("div",\{children:\[\1\("strong",\{children:"Телефон"\}\),[\s\S]{0,400}?children:[\w$]+\?\.phone\?"Изменить":"Привязать"\}\)\]\}\),/g,
+      replace: () => 'null/*openitd: no phone numbers*/,',
+      done: /null\/\*openitd: no phone numbers\*\/,/
     },
-    {
-      // the phone is attached through the bot (/phone): the button opens it, the rows reload when the user is back
-      name: 'settings: attach the phone in the bot',
-      find: /([\w$]+)=async\(\)=>\{try\{const\[([\w$]+),([\w$]+)\]=await Promise\.all\(\[([\w$]+)\.methods\(\),\4\.pending\(\)\]\)([\s\S]{0,6000}?)onClick:\(\)=>([\w$]+)\(([\w$]+)\?\.phone\?\{change:"phone"\}:"attachPhone"\)/g,
-      replace: (_, load, a, b, api, middle, open, methods) =>
-        `${load}=async()=>{try{const[${a},${b}]=await Promise.all([${api}.methods(),${api}.pending()])${middle}` +
-        `onClick:()=>{if(${methods}?.phone)return ${open}({change:"phone"});window.addEventListener("focus",()=>${load}(),{once:!0});` +
-        `window.open("https://t.me/${bot}?start=phone","_blank","noopener,noreferrer")}`,
-      done: /\?start=phone","_blank","noopener,noreferrer"\)\}/
-    },
-    say('Номер не привязан', 'Не привязан — можно привязать в боте'),
     {
       // a source patched for another bot
       name: 'bot username',

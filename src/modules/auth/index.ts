@@ -6,14 +6,13 @@ import { accounts, sessions } from '../../db/schema'
 import { ApiError, badRequest, conflict, notFound, unauthorized } from '../../lib/errors'
 import { hashPassword, isValidPassword, verifyPassword } from '../../lib/password'
 import { sseResponse } from '../../lib/sse'
-import { assertTelegram, findPhoneChat, normalizePhone, normalizeTelegram, requirePhoneChat, requireTelegramChat } from '../../lib/telegram'
+import { assertTelegram, normalizeTelegram, requireTelegramChat } from '../../lib/telegram'
 import { authPlugin, readAuth } from '../../plugins/auth'
 import { contextPlugin } from '../../plugins/context'
 import { enforceActionLimit } from '../../services/rate-limit'
 import { qrChannel, subscribe } from '../../services/realtime'
 import { SessionModel, SuccessModel, Uuid } from '../../schemas'
 import { contactDelivery, contactsModule, isContactFlow, verifyContactFlow } from './contacts'
-import { phoneEntryModule, verifyPhoneEntry } from './phone-entry'
 import { assertClaim, consumeQr, decideQr, loadQr, qrTtlMs, scanQr, startQr } from './qr'
 import {
   assertNotBanned,
@@ -23,7 +22,6 @@ import {
   describeClient,
   dropFlow,
   findAccount,
-  findAccountForPhone,
   findAccountByTelegram,
   findSessionByRefreshToken,
   liftExpiredBan,
@@ -48,21 +46,18 @@ const TokenModel = t.Object({
   flowToken: t.Optional(t.String()),
   nextStep: t.Optional(t.String()),
   otp: t.Optional(t.String({ description: 'Only in development (DEV_EXPOSE_OTP=true)' })),
-  // contact flows of the settings (attach a phone, change the phone or the Telegram)
+  // the Telegram change of the settings
   success: t.Optional(t.Boolean()),
   mode: t.Optional(t.String()),
   changeToken: t.Optional(t.String()),
   proofs: t.Optional(t.Array(t.String())),
-  waitDays: t.Optional(t.Integer()),
-  // phone sign-in: the password is asked after the code
-  step: t.Optional(t.String())
+  waitDays: t.Optional(t.Integer())
 })
 
-// the web client and itd-sdk send the login as `email`; it holds a Telegram username or a phone number here
+// the web client and itd-sdk send the login as `email`; it holds the Telegram username here
 const Login = {
-  telegram: t.Optional(t.String({ maxLength: 64, description: 'Telegram username (nick, @nick or t.me/nick) or a phone number' })),
-  email: t.Optional(t.String({ maxLength: 64, description: 'Alias of telegram (field name used by the web client)' })),
-  phone: t.Optional(t.String({ maxLength: 32, description: 'Phone number (the settings flows send it under this name)' }))
+  telegram: t.Optional(t.String({ maxLength: 64, description: 'Telegram username (nick, @nick or t.me/nick)' })),
+  email: t.Optional(t.String({ maxLength: 64, description: 'Alias of telegram (field name used by the web client)' }))
 }
 const Credentials = t.Object({ ...Login, password: t.String({ maxLength: 256 }) })
 
@@ -72,18 +67,15 @@ function loginOf(body: { telegram?: string; email?: string }) {
   return telegram
 }
 
-/** Sign-in and recovery take a Telegram nick or a phone attached in the settings */
-function signInLoginOf(body: { telegram?: string; email?: string; phone?: string }) {
-  const phone = normalizePhone(body.phone ?? body.telegram ?? body.email ?? '')
-  return phone ? { phone, telegram: null } : { phone: null, telegram: loginOf(body) }
+const echoedLogin = (body: { telegram?: string; email?: string }) => body.telegram ?? body.email
+
+/** Codes go to the chat that confirmed the account, else to the chat of its username */
+async function loginChat(account: { telegram: string; telegramChatId: string | null }) {
+  return account.telegramChatId || (await requireTelegramChat(account.telegram))
 }
 
-const echoedLogin = (body: { telegram?: string; email?: string; phone?: string }) => body.phone ?? body.telegram ?? body.email
-
-/** Codes for a phone login go to the Telegram that shared the number, else to the account's own chat */
-async function loginChat(account: { telegram: string; telegramChatId: string | null }, phone: string | null) {
-  return (phone && (await findPhoneChat(phone))) || account.telegramChatId || (await requireTelegramChat(account.telegram))
-}
+// the web client checks after sign-in whether new terms must be accepted; openitd has no terms to accept
+const TERMS_VERSION = '1'
 
 // comparing against a dummy hash keeps sign-in timing similar for unknown accounts
 let dummyHash: Promise<string> | undefined
@@ -111,7 +103,14 @@ export const authModule = new Elysia({ prefix: '/v1/auth', tags: ['Auth'] })
   .use(authPlugin)
   .derive(({ ip, country, deviceId, userAgent }) => ({ client: { ip, country, deviceId, userAgent } }))
   .use(contactsModule)
-  .use(phoneEntryModule)
+
+  .get('/terms-acceptance', () => ({ version: TERMS_VERSION, required: false }), {
+    detail: { summary: 'Whether the signed-in user must accept new terms (openitd: never)' }
+  })
+  .post('/terms-acceptance', () => ({ success: true, version: TERMS_VERSION }), {
+    body: t.Object({ accepted: t.Optional(t.Boolean()), contextToken: t.Optional(t.String({ maxLength: 128 })) }),
+    detail: { summary: 'Accept the current terms (openitd: nothing to accept)' }
+  })
 
   .post(
     '/sign-up',
@@ -143,21 +142,20 @@ export const authModule = new Elysia({ prefix: '/v1/auth', tags: ['Auth'] })
   .post(
     '/sign-in',
     async ({ body, client, cookie }) => {
-      const login = signInLoginOf(body)
-      await enforceActionLimit('sign_in', `${client.ip}:${login.phone ?? login.telegram}`)
+      const telegram = loginOf(body)
+      await enforceActionLimit('sign_in', `${client.ip}:${telegram}`)
 
-      const account = login.phone ? await findAccountForPhone(login.phone) : await findAccountByTelegram(login.telegram!)
+      const account = await findAccountByTelegram(telegram)
       const valid = await verifyPassword(body.password, account?.passwordHash ?? (await getDummyHash()))
       if (!account || !valid) throw INVALID_CREDENTIALS()
       await liftExpiredBan(account)
       assertNotBanned(account)
 
       if (config.auth.telegramVerification && (config.auth.loginCode || !account.verifiedAt)) {
-        const chatId = await loginChat(account, login.phone)
+        const chatId = await loginChat(account)
         const { flowToken, otp } = await startFlow({
           purpose: 'login',
           telegram: account.telegram,
-          phone: login.phone,
           chatId,
           device: describeClient(client),
           accountId: account.id,
@@ -178,7 +176,6 @@ export const authModule = new Elysia({ prefix: '/v1/auth', tags: ['Auth'] })
       const flow = await loadFlow(body.flowToken, echoedLogin(body))
       await checkOtp(body.flowToken, flow, body.otp)
       if (isContactFlow(flow)) return verifyContactFlow(body.flowToken, flow)
-      if (flow.purpose === 'phone_entry') return verifyPhoneEntry(body.flowToken, flow, client, cookie)
 
       if (flow.purpose === 'reset') {
         flow.verified = true
@@ -231,17 +228,14 @@ export const authModule = new Elysia({ prefix: '/v1/auth', tags: ['Auth'] })
   .post(
     '/forgot-password',
     async ({ body, client }) => {
-      const login = signInLoginOf(body)
+      const telegram = loginOf(body)
       await enforceActionLimit('otp', client.ip)
-      const account = login.phone ? await findAccountForPhone(login.phone) : await findAccountByTelegram(login.telegram!)
+      const account = await findAccountByTelegram(telegram)
       // the bot check does not depend on the account, so unknown and existing accounts look the same
-      const chatId = login.phone
-        ? ((await findPhoneChat(login.phone)) ?? account?.telegramChatId ?? (await requirePhoneChat(login.phone)))
-        : (account?.telegramChatId ?? (await requireTelegramChat(login.telegram!)))
+      const chatId = account?.telegramChatId ?? (await requireTelegramChat(telegram))
       const { flowToken, otp } = await startFlow({
         purpose: 'reset',
-        telegram: account?.telegram ?? login.telegram ?? '',
-        phone: login.phone,
+        telegram: account?.telegram ?? telegram,
         chatId: account ? chatId : null,
         device: describeClient(client),
         accountId: account?.id ?? null,
