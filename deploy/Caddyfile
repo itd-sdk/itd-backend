@@ -15,7 +15,7 @@ itd.example.com {
 		}
 	}
 
-	# API docs; remove this block to keep them private
+	# the old address of the API docs (they are /api/swagger now)
 	handle /swagger* {
 		reverse_proxy 127.0.0.1:3000
 	}

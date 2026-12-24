@@ -11,7 +11,7 @@ if (process.env.MIGRATE_ON_START === 'true') await runMigrations()
 
 const app = createApp().listen({ hostname: config.host, port: config.port })
 const stopJobs = config.jobsEnabled ? startJobs() : () => {}
-logger.info('itd-backend started', { url: `http://${config.host}:${config.port}`, docs: `${config.publicUrl}/swagger` })
+logger.info('itd-backend started', { url: `http://${config.host}:${config.port}`, docs: `${config.publicUrl}/api/swagger` })
 if (usesDevSecret()) logger.warn('JWT_SECRET is not set: using an insecure development secret')
 
 let stopping = false

@@ -15,6 +15,7 @@ export type Patch = {
 }
 
 const DEFAULT_BOT = 'openitd_bot'
+const SOURCE_URL = 'https://github.com/itd-sdk/itd-backend'
 
 export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
   const bot = botUsername.trim().replace(/^@/, '')
@@ -229,11 +230,18 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
       done: /\.uploadFormData\("\/files\/banner-image",/
     },
     {
-      // no ITD copyright and legal documents: the page about this copy instead
-      name: 'sidebar: project link instead of legal ones',
+      // no ITD copyright and legal documents: the page about this copy, its source code and the API docs instead
+      name: 'sidebar: project links instead of legal ones',
       find: /([\w$]+)\("ul",\{className:([\w$]+)\.legalLinks,children:\[\1\("li",\{children:\1\("a",\{href:"https:\/\/статус\.итд\.com"[\s\S]*?children:"Политика Cookies"\}\)\}\)\]\}\),\1\("span",\{className:\2\.copyright,children:"© 2026 ООО «ИТД»"\}\)/g,
-      replace: (_, h, c) => `${h}("ul",{className:${c}.legalLinks,children:[${h}("li",{children:${h}("a",{href:"/privacy",children:"О проекте"})})]})`,
-      done: /\.legalLinks,children:\[[\w$]+\("li",\{children:[\w$]+\("a",\{href:"\/privacy",children:"О проекте"\}\)\}\)\]\}\)/
+      replace: (_, h, c) => {
+        const item = (href: string, text: string, external: boolean) =>
+          `${h}("li",{children:${h}("a",{href:"${href}",${external ? 'target:"_blank",rel:"noopener noreferrer",' : ''}children:"${text}"})})`
+        return (
+          `${h}("ul",{className:${c}.legalLinks,children:[${item('/privacy', 'О проекте', false)},` +
+          `${item(SOURCE_URL, 'Исходный код', true)},${item('/api/swagger', 'API', true)}]})`
+        )
+      },
+      done: /children:"О проекте"\}\)\}\),[\w$]+\("li",\{children:[\w$]+\("a",\{href:"https:\/\/github\.com\/[^"]+",target:"_blank",rel:"noopener noreferrer",children:"Исходный код"\}\)\}\),/
     },
     // ---- settings: the "email" sign-in method is the Telegram username
     say('Почта', 'Telegram'),

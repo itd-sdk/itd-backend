@@ -31,10 +31,15 @@ describe('error format', () => {
   test('health and OpenAPI document', async () => {
     const health = await app.handle(new Request('http://localhost/health'))
     expect(await health.json()).toEqual({ status: 'ok', postgres: true, redis: true })
-    const doc = (await (await app.handle(new Request('http://localhost/swagger/json'))).json()) as any
+    const doc = (await (await app.handle(new Request('http://localhost/api/swagger/json'))).json()) as any
     expect(Object.keys(doc.paths).length).toBeGreaterThan(80)
     expect(doc.paths['/api/posts'].get).toBeDefined()
     expect(doc.components.securitySchemes.bearerAuth.scheme).toBe('bearer')
+    expect(doc.paths['/swagger']).toBeUndefined()
+    const page = await app.handle(new Request('http://localhost/api/swagger'))
+    expect(page.headers.get('content-type')).toContain('text/html')
+    const old = await app.handle(new Request('http://localhost/swagger'))
+    expect([old.status, old.headers.get('location')]).toEqual([301, '/api/swagger'])
   })
 })
 

@@ -72,9 +72,10 @@ export function createApp() {
       })
     )
     .use(
+      // under /api, so the docs work behind any proxy that forwards the API (the web client links them)
       swagger({
-        path: '/swagger',
-        exclude: ['/health', '/'],
+        path: '/api/swagger',
+        exclude: ['/health', '/', '/swagger'],
         documentation: {
           info: {
             title: 'ITD API',
@@ -93,7 +94,9 @@ export function createApp() {
     )
     .use(rateLimitPlugin)
     .use(uploadsModule)
-    .get('/', () => ({ name: 'itd-backend', docs: '/swagger', api: '/api' }), { detail: { hide: true } })
+    .get('/', () => ({ name: 'itd-backend', docs: '/api/swagger', api: '/api' }), { detail: { hide: true } })
+    // the old address of the docs
+    .get('/swagger', ({ redirect }) => redirect('/api/swagger', 301), { detail: { hide: true } })
     .get(
       '/health',
       async ({ set }) => {

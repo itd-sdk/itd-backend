@@ -240,7 +240,7 @@ bun deploy/frontend/build.ts --source ../itd-frontend --telegram-bot openitd_bot
 itd-frontend их стоит проверить.
 
 **Пины** — значки возле имени. Веб-клиент рисует пин только по картинке (`url`), без неё пин не виден.
-Всё делается из Swagger (`/swagger`, «Authorize» с токеном администратора, см. «Админка»):
+Всё делается из Swagger (`/api/swagger`, «Authorize» с токеном администратора, см. «Админка»):
 
 1. Картинка: `POST /api/files/upload` (multipart, поле `file`) → в ответе `url` вида `/uploads/...`
    (или положите файл в любую папку, которую отдаёт nginx).
@@ -387,7 +387,7 @@ cd itd-backend
 bun install
 cp .env.example .env            # DEV_EXPOSE_OTP=true: код приходит прямо в ответе API и в лог
 bun run db:migrate && bun run db:seed
-bun run dev                     # backend на http://localhost:3000, Swagger: /swagger
+bun run dev                     # backend на http://localhost:3000, Swagger: /api/swagger
 
 bun deploy/frontend/build.ts --source ../itd-frontend
 BACKEND_URL=http://localhost:3000 PORT=8080 bun deploy/frontend/serve.ts   # сайт: http://localhost:8080
