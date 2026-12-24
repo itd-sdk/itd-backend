@@ -48,6 +48,8 @@ const ASSETS = join(OUT, 'assets')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0'
 // scripts of the live page that load the official site's seasonal apps from outside /assets (the year recap)
 const SEASONAL_LOADERS = /^attach\.js$/
+// and the folder of that app, which the page links directly (its stylesheet)
+const SEASONAL_PATHS = /^anniversary\d+\//
 const BINARY_EXT = 'png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|json|webmanifest'
 
 const warnings: string[] = []
@@ -301,7 +303,9 @@ for (const code of bundle.values()) {
   for (const m of code.matchAll(/\{emoji:"[^"]*",title:"[^"]*",image:(\d+)\}/g)) staticRefs.add(`messenger/artwork/reaction-${m[1]}.webp`)
 }
 const rootRefs = new Set<string>()
-for (const m of (html ?? '').matchAll(/(?:href|src|content)="\/(?!assets\/|\/)([^"?#]+\.[a-z0-9]+)"/gi)) rootRefs.add(m[1]!)
+for (const m of (html ?? '').matchAll(/(?:href|src|content)="\/(?!assets\/|\/)([^"?#]+\.[a-z0-9]+)"/gi)) {
+  if (!SEASONAL_PATHS.test(m[1]!)) rootRefs.add(m[1]!)
+}
 
 const missing: { static: string[]; notOnSite: string[]; cdn: string[] } = { static: [], notOnSite: [], cdn: [] }
 let missingStatic = 0
@@ -478,7 +482,8 @@ if (html && liveEntry && liveEntry !== sourceEntry) page = page.replace(`/assets
 page = renameRefs(page)
 
 page = stripTrackers(page)
-// the seasonal app loader of the official site (see SEASONAL_LOADERS)
+// the seasonal app of the official site: its loader and its stylesheet (see SEASONAL_LOADERS, SEASONAL_PATHS)
+page = page.replace(/\s*<link\b[^>]*\bhref="\/(anniversary\d+\/[^"]*)"[^>]*>/gi, (tag, path: string) => (SEASONAL_PATHS.test(path) ? '' : tag))
 page = page.replace(/\s*<script\b[^>]*\bsrc="[^"]*\/([^"/?]+)(?:\?[^"]*)?"[^>]*>\s*<\/script>/gi, (tag, name: string) =>
   SEASONAL_LOADERS.test(name) ? '' : tag
 )
