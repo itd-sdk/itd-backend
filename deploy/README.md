@@ -156,19 +156,22 @@ cd /opt/itd-backend
 sudo -u itd -H bun deploy/frontend/build.ts --source /opt/itd-frontend --telegram-bot openitd_bot
 ```
 
-Скрипт берёт JS/CSS из itd-frontend, докачивает с итд.com то, чего там нет (index.html, стили, данные
-эмодзи, часть экранов, картинки, звуки, файлы CDN), убирает Sentry и трекеры и применяет правки openitd
-(`deploy/frontend/patches.ts`): поле «Telegram» вместо e-mail, подсказки про бота, без капчи. Если правка
-не применилась (бандл изменился), сборка остановится. Результат — `deploy/frontend/dist`, отчёт —
-`dist/build-info.json`.
+Скрипт берёт из itd-frontend всё, что сохранил его парсер (`main.py`): JS/CSS из `raw/`, а страницу,
+картинки, звуки, картинки реакций чатов, файлы CDN и иконки — из `static/`. С итд.com докачивается только то,
+чего в itd-frontend нет. Затем убирает Sentry и трекеры и применяет правки openitd (`deploy/frontend/patches.ts`):
+поле «Telegram» вместо e-mail, подсказки про бота, без капчи. Если правка не применилась (бандл изменился),
+сборка остановится. Результат — `deploy/frontend/dist`, отчёт — `dist/build-info.json`.
 
-Если часть картинок не скачалась (`! N images/sounds could not be downloaded`), просто запустите сборку
-ещё раз: уже скачанные файлы берутся из прошлой сборки, докачивается только недостающее; список — в
-`dist/build-info.json` (`missing`). Файлы из `missing.notOnSite` отсутствуют и на самом итд.com.
-Итд.com закрыт DDoS-Guard. Если с сервера он не открывается, соберите на своём компьютере (нужен Bun) и
-скопируйте: `rsync -a deploy/frontend/dist/ root@сервер:/opt/itd-backend/deploy/frontend/dist/`, затем
-`sudo chown -R itd:itd /opt/itd-backend/deploy/frontend/dist`. Режим `--offline` — только для проверки:
-без данных эмодзи не пройти онбординг.
+Если в itd-frontend есть `static/`, сайт для сборки не нужен: добавьте `--offline`, и сборка не будет
+обращаться к сети вовсе (в отчёте не должно быть предупреждений).
+
+Без `static/` (старый снимок itd-frontend) недостающее качается с итд.com. Если часть картинок не скачалась
+(`! N images/sounds could not be downloaded`), запустите сборку ещё раз: уже скачанные файлы берутся из прошлой
+сборки; список — в `dist/build-info.json` (`missing`), файлы из `missing.notOnSite` отсутствуют и на самом
+итд.com. Итд.com закрыт DDoS-Guard: если с сервера он не открывается, обновите itd-frontend на своём компьютере
+(`uv run main.py`) и запушьте, либо соберите там и скопируйте
+`rsync -a deploy/frontend/dist/ root@сервер:/opt/itd-backend/deploy/frontend/dist/`, затем
+`sudo chown -R itd:itd /opt/itd-backend/deploy/frontend/dist`.
 
 ## Шаг 7. Запуск
 

@@ -1,9 +1,12 @@
 /**
  * Builds a servable copy of the official ITD web client for this backend.
  *
- *   bun deploy/frontend/build.ts --source ../itd-frontend            # JS/CSS from itd-frontend/raw, rest from the live site
+ *   bun deploy/frontend/build.ts --source ../itd-frontend            # JS/CSS from itd-frontend/raw, the page, images, sounds
+ *                                                                    # and CDN files from itd-frontend/static; what is not
+ *                                                                    # there comes from the live site
  *   bun deploy/frontend/build.ts                                     # everything from the live site
- *   bun deploy/frontend/build.ts --source ../itd-frontend --offline  # no network: synthesized index.html, no images/sounds
+ *   bun deploy/frontend/build.ts --source ../itd-frontend --offline  # no network: only itd-frontend (without static/:
+ *                                                                    # a synthesized index.html, no images/sounds)
  *
  * Options: --out <dir> (default deploy/frontend/dist), --origin <url>, --cdn-origin <url>,
  * --telegram-bot <username> (or TELEGRAM_BOT, default openitd_bot), --keep-cdn,
@@ -110,6 +113,30 @@ async function download(url: string): Promise<Buffer> {
   }
 }
 
+// itd-frontend/static (saved by its main.py): the page, images, sounds, root files and the CDN, under the site's paths
+const SOURCE_STATIC = args.source ? resolve(args.source, 'static') : null
+
+/** A file of the site saved in itd-frontend/static, if it is there */
+async function fromSource(relativePath: string) {
+  if (!SOURCE_STATIC) return null
+  const path = resolve(SOURCE_STATIC, relativePath)
+  if (!path.startsWith(SOURCE_STATIC + '/')) return null
+  try {
+    const body = await readFile(path)
+    return relativePath.endsWith('.html') || !looksLikeHtml(body) ? body : null
+  } catch {
+    return null
+  }
+}
+
+/** A static file: from itd-frontend/static, the previous build, or (unless --offline) the site */
+async function staticFile(relativePath: string, url: string, sitePreferred = false) {
+  const local = (await fromSource(relativePath)) ?? (sitePreferred ? null : await previous(relativePath))
+  if (local) return local
+  if (args.offline) throw new NotFoundError(`${relativePath} is not in itd-frontend/static (offline build)`)
+  return sitePreferred ? download(url).catch(async (error) => (await previous(relativePath)) ?? Promise.reject(error)) : download(url)
+}
+
 /** A file kept from the previous build, so a rerun only downloads what is still missing */
 async function previous(relativePath: string) {
   try {
@@ -166,8 +193,9 @@ async function listFiles(dir: string): Promise<string[]> {
 await rm(OUT, { recursive: true, force: true })
 await mkdir(ASSETS, { recursive: true })
 
-let html: string | null = null
-if (!args.offline) {
+let html: string | null = (await fromSource('index.html'))?.toString('utf8') ?? null
+if (html) console.log('index.html from itd-frontend/static')
+else if (!args.offline) {
   console.log(`fetching ${ORIGIN}/`)
   html = (await download(`${ORIGIN}/`)).toString('utf8')
 }
@@ -277,32 +305,27 @@ for (const m of (html ?? '').matchAll(/(?:href|src|content)="\/(?!assets\/|\/)([
 
 const missing: { static: string[]; notOnSite: string[]; cdn: string[] } = { static: [], notOnSite: [], cdn: [] }
 let missingStatic = 0
-if (args.offline) {
-  missingStatic = staticRefs.size
-} else {
-  for (const name of staticRefs) {
-    try {
-      const body = (await previous(`assets/${name}`)) ?? (await download(`${ORIGIN}/assets/${name}`))
-      // a few live in subfolders (assets/portal/…: the event tab icon)
-      await mkdir(dirname(join(ASSETS, name)), { recursive: true })
-      await writeFile(join(ASSETS, name), body)
-    } catch (error) {
-      missingStatic++
-      ;(error instanceof NotFoundError ? missing.notOnSite : missing.static).push(name)
-    }
-  }
-  for (const name of rootRefs) {
-    try {
-      await mkdir(dirname(join(OUT, name)), { recursive: true })
-      // names without a hash can change on the site: download first, the previous build is only a fallback
-      const body = await download(`${ORIGIN}/${name}`).catch(async (error) => (await previous(name)) ?? Promise.reject(error))
-      await writeFile(join(OUT, name), body)
-    } catch {
-      warn(`could not download /${name}`)
-    }
+for (const name of staticRefs) {
+  try {
+    const body = await staticFile(`assets/${name}`, `${ORIGIN}/assets/${name}`)
+    // a few live in subfolders (assets/portal/…: the event tab icon)
+    await mkdir(dirname(join(ASSETS, name)), { recursive: true })
+    await writeFile(join(ASSETS, name), body)
+  } catch (error) {
+    missingStatic++
+    if (!args.offline) (error instanceof NotFoundError ? missing.notOnSite : missing.static).push(name)
   }
 }
-if (args.offline && missingStatic) warn(`${missingStatic} images/sounds referenced by the bundle are not available (offline build)`)
+for (const name of rootRefs) {
+  try {
+    await mkdir(dirname(join(OUT, name)), { recursive: true })
+    // names without a hash can change on the site: download first, the previous build is only a fallback
+    await writeFile(join(OUT, name), await staticFile(name, `${ORIGIN}/${name}`, true))
+  } catch {
+    warn(`could not get /${name}`)
+  }
+}
+if (args.offline && missingStatic) warn(`${missingStatic} images/sounds referenced by the bundle are not in itd-frontend/static (offline build)`)
 if (missing.static.length) warn(`${missing.static.length} images/sounds could not be downloaded (run the build again later, see build-info.json)`)
 if (missing.notOnSite.length) warn(`${missing.notOnSite.length} images/sounds referenced by the bundle are not on the site (404)`)
 
@@ -314,11 +337,11 @@ for (const code of bundle.values()) for (const m of code.matchAll(cdnRe)) cdnPat
 let mirrored = 0
 const cdnDone = new Set<string>()
 async function mirrorCdn(path: string) {
-  if (args.offline || args['keep-cdn'] || cdnDone.has(path)) return
+  if (args['keep-cdn'] || cdnDone.has(path)) return
   cdnDone.add(path)
   try {
     const target = join(OUT, 'cdn', path)
-    const body = (await previous(`cdn${path}`)) ?? (await download(`${CDN}${path}`))
+    const body = await staticFile(`cdn${path}`, `${CDN}${path}`)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, body)
     mirrored++
@@ -332,7 +355,7 @@ for (const path of cdnPaths) await mirrorCdn(path)
 // mirror above does not see it); names come from calls like `X(Icon,{name:a?"liked":"like"})`
 const ICONS = '/public/assets/icons'
 const icons = { mirrored: 0, names: [] as string[] }
-if (!args.offline && !args['keep-cdn'] && [...bundle.values()].some((code) => code.includes(`${CDN}${ICONS}`))) {
+if (!args['keep-cdn'] && [...bundle.values()].some((code) => code.includes(`${CDN}${ICONS}`))) {
   const names = new Set(['like', 'liked', 'comment', 'share'])
   for (const code of bundle.values()) {
     for (const m of code.matchAll(/[(,][\w$]+,\{name:((?:[\w$.!]+\?)?"[a-z0-9_-]+"(?::"[a-z0-9_-]+")?)/g)) {
@@ -343,7 +366,7 @@ if (!args.offline && !args['keep-cdn'] && [...bundle.values()].some((code) => co
     const path = `${ICONS}/${name}.svg`
     try {
       const target = join(OUT, 'cdn', path)
-      const body = (await previous(`cdn${path}`)) ?? (await download(`${CDN}${path}`))
+      const body = await staticFile(`cdn${path}`, `${CDN}${path}`)
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, body)
       icons.mirrored++
@@ -353,9 +376,11 @@ if (!args.offline && !args['keep-cdn'] && [...bundle.values()].some((code) => co
       if (!(error instanceof NotFoundError)) missing.cdn.push(path)
     }
   }
-  if (!icons.names.includes('like')) warn('UI icons (like/comment/share) could not be mirrored, run the build again')
+  if (!icons.names.includes('like')) {
+    warn(args.offline ? 'UI icons are not in itd-frontend/static (offline build)' : 'UI icons (like/comment/share) could not be mirrored, run the build again')
+  }
 }
-if (missing.cdn.length) warn(`${missing.cdn.length} CDN files could not be mirrored: ${missing.cdn.slice(0, 5).join(', ')}${missing.cdn.length > 5 ? ', …' : ''}`)
+if (missing.cdn.length) warn(`${missing.cdn.length} CDN files ${args.offline ? 'are not in itd-frontend/static (offline build)' : 'could not be mirrored'}: ${missing.cdn.slice(0, 5).join(', ')}${missing.cdn.length > 5 ? ', …' : ''}`)
 
 // ---------------------------------------------------------------- 5. patches
 
