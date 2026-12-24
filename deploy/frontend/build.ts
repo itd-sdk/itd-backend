@@ -47,7 +47,7 @@ const OUT = `${TARGET}.tmp`
 const ASSETS = join(OUT, 'assets')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0'
 // scripts of the live page that load the official site's seasonal apps from outside /assets (the year recap)
-const SEASONAL_LOADERS = /^attach\.js$/
+const SEASONAL_LOADERS = /^(?:[\w-]+-)?attach(?:-[0-9a-f]{8,})?\.js$/
 // and the folder of that app, which the page links directly (its stylesheet)
 const SEASONAL_PATHS = /^anniversary\d+\//
 const BINARY_EXT = 'png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|json|webmanifest'
@@ -252,6 +252,14 @@ if (!args.offline) {
     for (const m of code.matchAll(/["'`]\.\/([A-Za-z0-9_.-]+\.(?:js|css))["'`]/g)) queue.push(m[1]!)
     for (const m of code.matchAll(/["'`]\/assets\/([A-Za-z0-9_.-]+\.(?:js|css))["'`]/g)) queue.push(m[1]!)
   }
+}
+
+// files the page itself loads from /assets (the main stylesheet is linked only there): without them the site breaks
+const pageAssets = [...(html ?? '').matchAll(/(?:src|href)="\/assets\/([A-Za-z0-9_.-]+\.(?:css|js))"/g)].map((m) => m[1]!)
+const missingPageAssets = []
+for (const name of pageAssets) if (!SEASONAL_LOADERS.test(name) && !(await exists(join(ASSETS, name)))) missingPageAssets.push(name)
+if (missingPageAssets.length) {
+  warn(`the page links files that are not in itd-frontend/raw (update itd-frontend or build without --offline): ${missingPageAssets.join(', ')}`)
 }
 
 // service workers (the chats' /messenger-sw.js) are registered from the site root under their own name: they live
