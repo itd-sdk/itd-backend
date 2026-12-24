@@ -9,7 +9,8 @@ User=itd
 Group=itd
 WorkingDirectory=/opt/itd-backend/deploy/telegram-bot
 EnvironmentFile=/opt/itd-backend/deploy/telegram-bot/.env
-ExecStart=/opt/itd-backend/deploy/telegram-bot/.venv/bin/python bot.py
+# uv keeps .venv in step with uv.lock (offline once it is installed); --frozen never rewrites the lock
+ExecStart=/usr/local/bin/uv run --frozen bot.py
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

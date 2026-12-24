@@ -1,0 +1,13 @@
+[project]
+name = "itd-telegram-bot"
+version = "0.1.0"
+description = "Telegram bot of the ITD backend: delivers login codes and links phone numbers"
+requires-python = ">=3.11"
+dependencies = [
+    "aiogram>=3.13,<4",
+    "redis>=5.0.1",
+]
+
+[tool.uv]
+# a script, not a package: uv only manages its environment
+package = false

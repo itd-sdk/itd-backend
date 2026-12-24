@@ -45,16 +45,17 @@ Telegram и пароль → backend кладёт код в Redis → бот п�
 
 ```bash
 sudo apt update
-sudo apt install -y git curl unzip gnupg postgresql postgresql-contrib redis-server python3-venv
+sudo apt install -y git curl unzip gnupg postgresql postgresql-contrib redis-server
 
 # Caddy из официального репозитория (нужен 2.8+, в репозитории дистрибутива версия старее)
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
 sudo apt update && sudo apt install -y caddy
 
-# Bun в /usr/local/bin (этот путь прописан в systemd-юните)
+# Bun и uv (для бота) в /usr/local/bin: эти пути прописаны в systemd-юнитах
 curl -fsSL https://bun.sh/install | sudo BUN_INSTALL=/usr/local bash
-bun --version
+curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+bun --version && uv --version
 
 # Redis хранит привязки «ник → чат»: включите AOF, чтобы они переживали перезапуск
 sudo sed -i 's/^appendonly no/appendonly yes/' /etc/redis/redis.conf
@@ -122,8 +123,7 @@ ADMIN_PASSWORD=пароль_администратора_от_10_символо�
 
 ```bash
 cd /opt/itd-backend/deploy/telegram-bot
-sudo -u itd python3 -m venv .venv
-sudo -u itd .venv/bin/pip install -r requirements.txt
+sudo -u itd -H uv sync --frozen        # .venv с версиями из uv.lock (нужен Python 3.11+, иначе uv скачает его сам)
 sudo -u itd cp .env.example .env
 sudo chmod 600 .env
 sudo -u itd nano .env
@@ -362,7 +362,7 @@ Cloudflare или уменьшите `MAX_VIDEO_SIZE_MB`); соединение 
 cd /opt/itd-backend
 sudo -u itd git pull
 sudo -u itd -H bun install --production --frozen-lockfile
-sudo -u itd deploy/telegram-bot/.venv/bin/pip install -r deploy/telegram-bot/requirements.txt
+sudo -u itd -H uv sync --frozen --project deploy/telegram-bot
 sudo systemctl restart itd-backend itd-bot
 ```
 
@@ -400,7 +400,7 @@ BACKEND_URL=http://localhost:3000 PORT=8080 bun deploy/frontend/serve.ts   # с�
 
 Без бота «нажмите Старт» вручную: `redis-cli hset itd:tg:chats ваш_ник 1`, код смотрите в логе backend
 (`telegram message queued`). С ботом: заполните `deploy/telegram-bot/.env` и запустите
-`deploy/telegram-bot/.venv/bin/python deploy/telegram-bot/bot.py`.
+`cd deploy/telegram-bot && set -a && . ./.env && set +a && uv run bot.py`.
 
 ## Резервные копии
 
