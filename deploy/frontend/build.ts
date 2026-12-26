@@ -201,7 +201,20 @@ else if (!args.offline) {
   console.log(`fetching ${ORIGIN}/`)
   html = (await download(`${ORIGIN}/`)).toString('utf8')
 }
-const liveEntry = html?.match(/<script[^>]*type="module"[^>]*src="\/assets\/([^"]+\.js)"/)?.[1] ?? null
+// since 26.12 the page links small loaders (checkpoint-observe-*.js and one that imports the bundle), not the bundle
+const pageScripts = [...(html ?? '').matchAll(/<script[^>]*type="module"[^>]*src="\/assets\/([^"]+\.js)"/g)].map((m) => m[1]!)
+const liveEntry = pageScripts[0] ?? null
+
+/** The entry chunk: lazy chunks may define __vite__mapDeps too, the entry is the one that mounts the app */
+async function findEntry(files: string[], where: string) {
+  const entries = []
+  for (const file of files.filter((f) => f.endsWith('.js'))) {
+    const code = await readFile(file, 'utf8')
+    if (code.includes('__vite__mapDeps=') && code.includes('getElementById("root")')) entries.push(basename(file))
+  }
+  if (entries.length !== 1) throw new Error(`expected one entry chunk in ${where}, found: ${entries.join(', ') || 'none'}`)
+  return entries[0]!
+}
 
 // ---------------------------------------------------------------- 2. JS / CSS
 
@@ -211,26 +224,22 @@ if (args.source) {
   // attach.js loads the official site's seasonal app (/anniversary26/…) that is not part of itd-frontend
   const files = (await listFiles(raw)).filter((f) => /\.(js|css)$/.test(f) && !SEASONAL_LOADERS.test(basename(f)))
   for (const file of files) await cp(file, join(ASSETS, basename(file)))
-  // lazy chunks may define __vite__mapDeps too; the entry is the one that mounts the app
-  const entries = []
-  for (const file of files.filter((f) => f.endsWith('.js'))) {
-    const code = await readFile(file, 'utf8')
-    if (code.includes('__vite__mapDeps=') && code.includes('getElementById("root")')) entries.push(basename(file))
-  }
-  if (entries.length !== 1) throw new Error(`expected one entry chunk in ${raw}, found: ${entries.join(', ') || 'none'}`)
-  entry = entries[0]!
+  entry = await findEntry(files, raw)
   console.log(`copied ${files.length} files from ${raw}, entry ${entry}`)
-  if (liveEntry && liveEntry !== entry) {
-    warn(`itd-frontend is behind the live site (live entry ${liveEntry}, raw ${entry}); using raw, entry CSS may not match — re-run itd-frontend/main.py`)
+  const names = new Set(files.map((f) => basename(f)))
+  const behind = pageScripts.filter((name) => !names.has(name) && !SEASONAL_LOADERS.test(name))
+  if (behind.length) {
+    warn(`itd-frontend is behind the live site (the page loads ${behind.join(', ')}, raw has entry ${entry}); using raw, entry CSS may not match — re-run itd-frontend/main.py`)
   }
 } else {
-  if (!liveEntry) throw new Error('--source is required in --offline mode (or the live index.html has no module entry)')
-  entry = liveEntry
+  if (!pageScripts.length) throw new Error('--source is required in --offline mode (or the live index.html has no module script)')
+  // found among the downloaded chunks below
+  entry = ''
 }
 
 // download any chunk referenced by the bundle that is still missing (everything, when there is no --source)
 if (!args.offline) {
-  const queue = [entry, ...[...(html ?? '').matchAll(/href="\/assets\/([^"]+\.(?:css|js))"/g)].map((m) => m[1]!)]
+  const queue = [...(entry ? [entry] : pageScripts), ...[...(html ?? '').matchAll(/href="\/assets\/([^"]+\.(?:css|js))"/g)].map((m) => m[1]!)]
   const seen = new Set<string>()
   while (queue.length) {
     const name = queue.shift()!
@@ -242,7 +251,7 @@ if (!args.offline) {
       try {
         await writeFile(path, await download(`${ORIGIN}/assets/${name}`))
       } catch (error) {
-        if (name === entry) throw error
+        if (name === entry || pageScripts.includes(name)) throw error
         continue
       }
     }
@@ -253,6 +262,8 @@ if (!args.offline) {
     for (const m of code.matchAll(/["'`]\/assets\/([A-Za-z0-9_.-]+\.(?:js|css))["'`]/g)) queue.push(m[1]!)
   }
 }
+
+if (!entry) entry = await findEntry((await readdir(ASSETS)).map((f) => join(ASSETS, f)), `${ORIGIN}/assets`)
 
 // files the page itself loads from /assets (the main stylesheet is linked only there): without them the site breaks
 const pageAssets = [...(html ?? '').matchAll(/(?:src|href)="\/assets\/([A-Za-z0-9_.-]+\.(?:css|js))"/g)].map((m) => m[1]!)
@@ -486,7 +497,8 @@ let page =
   </body>
 </html>
 `
-if (html && liveEntry && liveEntry !== sourceEntry) page = page.replace(`/assets/${liveEntry}`, `/assets/${entry}`)
+// a page that links a bundle raw/ does not have (itd-frontend behind the site): link the entry of raw/ instead
+if (html && liveEntry && liveEntry !== sourceEntry && !renamed.has(liveEntry)) page = page.replace(`/assets/${liveEntry}`, `/assets/${entry}`)
 page = renameRefs(page)
 
 page = stripTrackers(page)
