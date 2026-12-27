@@ -62,7 +62,7 @@ export function decompiledPatches(botUsername = 'openitd_bot'): Patch[] {
       name: 'shop: desktop menu item',
       find: /\n\s*[\w$]+\([\w$]+, \{\s*href: "\/shop",\s*icon: [\w$]+\([\w$]+, \{\}\),\s*badge: [\w$]+,\s*children: "Магаз",\s*\}\),/g,
       replace: () => '',
-      done: /children: "Поиск",?\s*\}\),\s*(\(\([\w$]+\.active|[\w$]+\([\w$]+, \{\s*path: "\/event"|[\w$]+\("a", \{\s*href: [\w$]+ \? [\w$]+\.route)/
+      done: /children: "Поиск",?\s*\}\),\s*(\(\([\w$]+\.active|[\w$]+\([\w$]+, \{\s*path: "\/event"|[\w$]+\("a", \{\s*href: [\w$]+ \? [\w$]+\.route|[\w$]+\("a", \{\s*onClick:)/
     },
     {
       name: 'shop: mobile menu item',

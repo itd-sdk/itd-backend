@@ -159,7 +159,7 @@ export function openitdPatches(botUsername = DEFAULT_BOT): Patch[] {
       name: 'shop: desktop menu item',
       find: /[\w$]+\([\w$]+,\{href:"\/shop",icon:[\w$]+\([\w$]+,\{\}\),badge:[\w$]+,children:"Магаз"\}\),/g,
       replace: () => '',
-      done: /children:"Поиск"\}\),(\([\w$]+\.active|[\w$]+\([\w$]+,\{path:"\/event"|[\w$]+\("a",\{href:[\w$]+\?[\w$]+\.route)/
+      done: /children:"Поиск"\}\),(\([\w$]+\.active|[\w$]+\([\w$]+,\{path:"\/event"|[\w$]+\("a",\{href:[\w$]+\?[\w$]+\.route|[\w$]+\("a",\{onClick:)/
     },
     {
       name: 'shop: mobile menu item',
