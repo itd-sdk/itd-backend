@@ -116,6 +116,12 @@ export const config = {
     eventRetentionDays: int('MESSENGER_EVENT_RETENTION_DAYS', 7)
   },
 
+  // the winter game (/newyear, the official site's «Зимний ИТД»): the «Ивент» tab opens it while it is on
+  winter: {
+    enabled: bool('WINTER_EVENT', true),
+    title: str('WINTER_TITLE', 'Зимний ИТД')
+  },
+
   portal: {
     active: bool('PORTAL_ACTIVE', false),
     title: str('PORTAL_TITLE', 'Портал'),

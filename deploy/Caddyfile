@@ -2,7 +2,8 @@
 itd.example.com {
 	encode zstd gzip
 
-	@backend path /api /api/* /uploads/* /health
+	# /newyear/api and /newyear/ws: the winter game's server
+	@backend path /api /api/* /uploads/* /health /newyear/api/* /newyear/ws
 	handle @backend {
 		reverse_proxy 127.0.0.1:3000 {
 			# the backend trusts these headers (TRUST_PROXY=true): never pass client-supplied values through.

@@ -71,6 +71,13 @@
       "when": 1798393497816,
       "tag": "0009_sticker_packs",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798397528398,
+      "tag": "0010_winter",
+      "breakpoints": true
     }
   ]
 }

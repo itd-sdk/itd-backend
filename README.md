@@ -137,7 +137,8 @@ TypeBox-моделями: они валидируют и нормализуют 
 | `TRUST_PROXY` | `false` | брать IP/страну из заголовков прокси |
 | `STORAGE_DRIVER` | `local` | `local` (раздача из `/uploads`) или `s3` |
 | `RATE_LIMIT_MULTIPLIER` | `1` | масштаб всех лимитов |
-| `PORTAL_ACTIVE`, `PORTAL_URL` | `false`, — | ссылка вкладки «Ивент» |
+| `WINTER_EVENT` | `true` | зимняя игра `/newyear` во вкладке «Ивент» (нужен верный `PUBLIC_URL`) |
+| `PORTAL_ACTIVE`, `PORTAL_URL` | `false`, — | ссылка вкладки «Ивент», когда игра выключена |
 
 ## Тесты
 

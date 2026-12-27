@@ -752,3 +752,30 @@ export const messengerState = pgTable('messenger_state', {
     .references(() => users.id, { onDelete: 'cascade' }),
   lastSeq: bigint('last_seq', { mode: 'number' }).notNull().default(0)
 })
+
+// ---- the winter game (/newyear)
+
+/** A player of the winter game: their look and progress (catches, hits, finds, achievements, best scores) */
+export const winterPlayers = pgTable('winter_players', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  look: jsonb('look').$type<Record<string, unknown>>(),
+  progress: jsonb('progress').$type<Record<string, unknown>>().notNull(),
+  createdAt: createdAt(),
+  updatedAt: ts('updated_at').notNull().defaultNow()
+})
+
+/** The best score of a player in a mini-game of the winter game */
+export const winterScores = pgTable(
+  'winter_scores',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    game: text('game').notNull(),
+    score: integer('score').notNull(),
+    updatedAt: ts('updated_at').notNull().defaultNow()
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.game] }), index('winter_scores_board_idx').on(t.game, t.score)]
+)

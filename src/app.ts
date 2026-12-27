@@ -19,6 +19,7 @@ import { reportsModule } from './modules/reports'
 import { searchModule } from './modules/search'
 import { usersModule } from './modules/users'
 import { verificationModule } from './modules/verification'
+import { winterModule } from './modules/winter'
 import { uploadsModule } from './modules/uploads'
 import { errorHandler } from './plugins/error-handler'
 import { rateLimitPlugin } from './plugins/rate-limit'
@@ -108,6 +109,7 @@ export function createApp() {
       { detail: { hide: true } }
     )
     .use(api)
+    .use(winterModule)
 }
 
 export type App = ReturnType<typeof createApp>

@@ -202,15 +202,18 @@ else if (!args.offline) {
   html = (await download(`${ORIGIN}/`)).toString('utf8')
 }
 // names the page's import map redirects ({"/assets/<stable>.js": "/assets/<current>.js"}): served under the target
-const importMapped = new Set(
+const importMap = new Map(
   [...(html ?? '').matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)].flatMap((m) => {
     try {
-      return Object.keys(JSON.parse(m[1]!).imports ?? {}).map((key) => key.replace(/^\/assets\//, ''))
+      return Object.entries(JSON.parse(m[1]!).imports ?? {}).map(
+        ([key, target]) => [key.replace(/^\/assets\//, ''), String(target).replace(/^\/assets\//, '')] as [string, string]
+      )
     } catch {
       return []
     }
   })
 )
+const importMapped = new Set(importMap.keys())
 // since 26.12 the page links small loaders (checkpoint-observe-*.js and one that imports the bundle), not the bundle
 const pageScripts = [...(html ?? '').matchAll(/<script[^>]*type="module"[^>]*src="\/assets\/([^"]+\.js)"/g)].map((m) => m[1]!)
 const liveEntry = pageScripts[0] ?? null
@@ -232,11 +235,13 @@ let entry: string
 if (args.source) {
   const raw = join(resolve(args.source), 'raw')
   // attach.js loads the official site's seasonal app (/anniversary26/…) that is not part of itd-frontend
-  const files = (await listFiles(raw)).filter((f) => /\.(js|css)$/.test(f) && !SEASONAL_LOADERS.test(basename(f)))
+  const all = (await listFiles(raw)).filter((f) => /\.(js|css)$/.test(f) && !SEASONAL_LOADERS.test(basename(f)))
+  // a stale copy saved under an import-map name whose target raw has (older itd-frontend saved both) is left out
+  const names = new Set(all.map((f) => basename(f)))
+  const files = all.filter((f) => !names.has(importMap.get(basename(f)) ?? ''))
   for (const file of files) await cp(file, join(ASSETS, basename(file)))
   entry = await findEntry(files, raw)
   console.log(`copied ${files.length} files from ${raw}, entry ${entry}`)
-  const names = new Set(files.map((f) => basename(f)))
   const behind = pageScripts.filter((name) => !names.has(name) && !SEASONAL_LOADERS.test(name))
   if (behind.length) {
     warn(`itd-frontend is behind the live site (the page loads ${behind.join(', ')}, raw has entry ${entry}); using raw, entry CSS may not match — re-run itd-frontend/main.py`)
@@ -602,6 +607,40 @@ for(var i=0;i<b.childNodes.length;i++){var n=b.childNodes[i];if(n.nodeType===3&&
 page = page.replace(/<\/head>/i, () => `  ${VERSION_SCRIPT}\n  </head>`)
 await writeFile(join(OUT, 'index.html'), page)
 
+// ---------------------------------------------------------------- 6b. the winter game (/newyear/play/)
+
+// itd-frontend/events/newyear/play: the game the /newyear page frames. Most of it comes as encrypted packs its
+// delivery manifest lists with links to the official CDN; itd-frontend keeps them in content/<hash>, served here
+let winterGame = false
+const WINTER_SOURCE = args.source ? resolve(args.source, 'events/newyear/play') : null
+if (WINTER_SOURCE && (await exists(join(WINTER_SOURCE, 'client.html')))) {
+  const target = join(OUT, 'newyear/play')
+  await cp(WINTER_SOURCE, target, { recursive: true })
+  let local = 0
+  let absent = 0
+  for (const name of (await readdir(target)).filter((n) => /^sources-[a-f0-9]{20}\.json$/.test(n))) {
+    const manifest = JSON.parse(await readFile(join(target, name), 'utf8')) as {
+      expires?: number
+      steps: Record<string, { hash: string; urls: string[] }[]>
+    }
+    for (const item of Object.values(manifest.steps).flat()) {
+      if (!/^[a-f0-9]{64}$/.test(item.hash) || !(await exists(join(target, 'content', item.hash)))) {
+        absent++
+        continue
+      }
+      // the client tries the links after the first one first: both are ours
+      item.urls = item.urls.map(() => `/newyear/play/content/${item.hash}`)
+      local++
+    }
+    // the S3 links expired; ours do not
+    delete manifest.expires
+    await writeFile(join(target, name), JSON.stringify(manifest))
+  }
+  if (absent) warn(`the winter game: ${absent} packs are not in itd-frontend (events/newyear/play/content), it will not start — re-run itd-frontend/main.py`)
+  winterGame = true
+  console.log(`winter game: ${local} packs served locally`)
+}
+
 // ---------------------------------------------------------------- 7. report
 
 const info = {
@@ -618,6 +657,7 @@ const info = {
   removedScripts: removed,
   missing,
   icons: icons.names,
+  winterGame,
   warnings
 }
 await writeFile(join(OUT, 'build-info.json'), JSON.stringify(info, null, 2))

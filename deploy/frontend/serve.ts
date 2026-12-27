@@ -8,7 +8,8 @@ import { join, normalize } from 'node:path'
 
 const ROOT = process.env.DIST_DIR ?? join(import.meta.dir, 'dist')
 const BACKEND = (process.env.BACKEND_URL ?? 'http://localhost:3000').replace(/\/$/, '')
-const PROXIED = /^\/(api|uploads|swagger|health)(\/|$)/
+// /newyear/api and /newyear/ws: the winter game's server
+const PROXIED = /^\/(api|uploads|swagger|health|newyear\/api|newyear\/ws)(\/|$)/
 
 type SocketData = { target: string; protocols: string[]; upstream?: WebSocket; queue: (string | Buffer)[] }
 
@@ -18,7 +19,7 @@ const server = Bun.serve<SocketData>({
   async fetch(request, srv) {
     const url = new URL(request.url)
     // WebSockets (the chats): bridged to the backend, subprotocols (and the token in them) passed on
-    if (url.pathname.startsWith('/api/') && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+    if (PROXIED.test(url.pathname) && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
       const protocols = (request.headers.get('sec-websocket-protocol') ?? '').split(',').map((p) => p.trim()).filter(Boolean)
       const target = BACKEND.replace(/^http/, 'ws') + url.pathname + url.search
       const accepted = protocols.find((p) => !p.startsWith('bearer.'))

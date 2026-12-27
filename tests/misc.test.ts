@@ -263,16 +263,19 @@ describe('status checks of the web client', () => {
 })
 
 describe('portal', () => {
-  test('the event tab: inactive by default, an old event-app url means no portal', async () => {
-    expect((await api('GET', '/v1/portal')).body).toEqual({ active: false, title: 'Портал', url: '' })
+  test('the event tab: the winter game, else PORTAL_URL', async () => {
+    expect((await api('GET', '/v1/portal')).body).toMatchObject({ active: true, url: `${config.publicUrl}/newyear` })
     const saved = { ...config.portal }
-    Object.assign(config.portal, { active: true, url: 'https://example.com/event' })
+    config.winter.enabled = false
     try {
+      expect((await api('GET', '/v1/portal')).body).toEqual({ active: false, title: 'Портал', url: '' })
+      Object.assign(config.portal, { active: true, url: 'https://example.com/event' })
       expect((await api('GET', '/v1/portal')).body).toMatchObject({ active: true, url: 'https://example.com/event' })
       // the removed event pages are gone
       expect((await api('GET', '/red-pens/inventory')).status).toBe(404)
     } finally {
       Object.assign(config.portal, saved)
+      config.winter.enabled = true
     }
   })
 })
