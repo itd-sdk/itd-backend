@@ -581,7 +581,7 @@ export const announcements = pgTable('announcements', {
 // ---- messenger (chats of the web client, /api/v1/messenger)
 
 /** A text span of a chat message, in the client's format (offsets in UTF-16 code units) */
-export type ChatEntity = { type: string; offset?: number; length?: number; url?: string; post_id?: string }
+export type ChatEntity = { type: string; offset?: number; length?: number; url?: string; post_id?: string; sticker_id?: string }
 
 /** A direct chat: one per pair of users, its members in sorted order */
 export const chats = pgTable(
@@ -730,6 +730,20 @@ export const messengerEvents = pgTable(
     createdAt: createdAt()
   },
   (t) => [primaryKey({ columns: [t.userId, t.seq] }), index('messenger_events_created_idx').on(t.createdAt)]
+)
+
+/** Sticker packs a user added or removed (a pack without a row has its default state) */
+export const userStickerPacks = pgTable(
+  'user_sticker_packs',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    packId: text('pack_id').notNull(),
+    installed: boolean('installed').notNull(),
+    updatedAt: ts('updated_at').notNull().defaultNow()
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.packId] })]
 )
 
 export const messengerState = pgTable('messenger_state', {

@@ -38,6 +38,7 @@ import {
   USER_MAX_REACTIONS,
   visibleTo
 } from './service'
+import { stickersModule } from './stickers'
 import { messengerUploadsModule } from './uploads'
 import { messengerSocketModule } from './ws'
 
@@ -59,7 +60,8 @@ const Entities = t.Optional(
         offset: t.Optional(t.Integer()),
         length: t.Optional(t.Integer()),
         url: t.Optional(t.String({ maxLength: 2048 })),
-        post_id: t.Optional(t.String({ maxLength: 64 }))
+        post_id: t.Optional(t.String({ maxLength: 64 })),
+        sticker_id: t.Optional(t.String({ maxLength: 64 }))
       })
     )
   )
@@ -98,6 +100,7 @@ async function sendMessage(me: Me, chat: { id: string }, member: MemberRow, othe
   const text = checkText(body.text)
   const entities = checkEntities(body.entities as ChatEntity[] | null, text)
   const attachmentIds = await checkAttachments(me.id, body.attachments)
+  if (attachmentIds.length && entities?.some((e) => e.type === 'sticker')) throw badRequest('A sticker goes without attachments', 'VALIDATION_ERROR')
   if (!text && attachmentIds.length === 0) throw badRequest('Сообщение пустое', 'VALIDATION_ERROR')
   if (body.reply_to_id) await requireVisibleMessage(member, body.reply_to_id)
   await assertCanMessage(me, chat.id, otherId)
@@ -173,6 +176,7 @@ async function chatMemberIds(chatId: string) {
 
 const api = new Elysia({ prefix: '/v1/messenger', tags: ['Messenger'] })
   .use(authPlugin)
+  .use(stickersModule)
 
   // ---- chats
 

@@ -201,6 +201,16 @@ else if (!args.offline) {
   console.log(`fetching ${ORIGIN}/`)
   html = (await download(`${ORIGIN}/`)).toString('utf8')
 }
+// names the page's import map redirects ({"/assets/<stable>.js": "/assets/<current>.js"}): served under the target
+const importMapped = new Set(
+  [...(html ?? '').matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)].flatMap((m) => {
+    try {
+      return Object.keys(JSON.parse(m[1]!).imports ?? {}).map((key) => key.replace(/^\/assets\//, ''))
+    } catch {
+      return []
+    }
+  })
+)
 // since 26.12 the page links small loaders (checkpoint-observe-*.js and one that imports the bundle), not the bundle
 const pageScripts = [...(html ?? '').matchAll(/<script[^>]*type="module"[^>]*src="\/assets\/([^"]+\.js)"/g)].map((m) => m[1]!)
 const liveEntry = pageScripts[0] ?? null
@@ -295,7 +305,7 @@ for (const file of (await readdir(ASSETS)).filter((f) => f.endsWith('.js'))) {
     ...code.matchAll(/["'`]\/assets\/([A-Za-z0-9_.-]+\.(?:js|css))["'`]/g)
   ]
   for (const [, name] of refs) {
-    if (await exists(join(ASSETS, name!))) continue
+    if (await exists(join(ASSETS, name!)) || importMapped.has(name!)) continue
     if (name!.endsWith('.css')) {
       await writeFile(join(ASSETS, name!), '/* not available at build time */\n')
       missingCss.push(name!)
@@ -500,6 +510,23 @@ let page =
 // a page that links a bundle raw/ does not have (itd-frontend behind the site): link the entry of raw/ instead
 if (html && liveEntry && liveEntry !== sourceEntry && !renamed.has(liveEntry)) page = page.replace(`/assets/${liveEntry}`, `/assets/${entry}`)
 page = renameRefs(page)
+// the import map points the bundle's stable name at its current file ({"/assets/acd6c….js": "/assets/a588….js"});
+// a target raw/ lacks (itd-frontend saved the bundle under the other name) would 404: the name then loads itself
+page = page.replace(/<script type="importmap">([\s\S]*?)<\/script>\s*/g, (tag, body: string) => {
+  let map: { imports?: Record<string, string> }
+  try {
+    map = JSON.parse(body)
+  } catch {
+    return tag
+  }
+  const built = new Set(renamed.values())
+  const imports = Object.fromEntries(
+    Object.entries(map.imports ?? {}).filter(([, target]) => !target.startsWith('/assets/') || built.has(target.slice('/assets/'.length)))
+  )
+  if (Object.keys(imports).length === Object.keys(map.imports ?? {}).length) return tag
+  warn(`the import map points at files itd-frontend/raw does not have; dropped: ${JSON.stringify(map.imports)}`)
+  return Object.keys(imports).length ? `<script type="importmap">${JSON.stringify({ ...map, imports })}</script>` : ''
+})
 
 page = stripTrackers(page)
 // the seasonal app of the official site: its loader and its stylesheet (see SEASONAL_LOADERS, SEASONAL_PATHS)

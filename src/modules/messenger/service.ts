@@ -5,6 +5,7 @@ import { chatFiles, chatHiddenMessages, chatMembers, chatMessages, chatReactions
 import { ApiError, badRequest, forbidden, notFound } from '../../lib/errors'
 import { getPresence } from '../../services/presence'
 import { hasAccess, loadRelation, loadUserRecords, type UserRecord } from '../../services/users'
+import { isKnownSticker } from './stickers'
 
 export type ChatRow = typeof chats.$inferSelect
 export type MemberRow = typeof chatMembers.$inferSelect
@@ -393,7 +394,11 @@ export function checkEntities(entities: ChatEntity[] | undefined | null, text: s
   if (entities.length > 50) throw badRequest('Слишком много форматирования', 'VALIDATION_ERROR')
   const length = text?.length ?? 0
   return entities.map((e) => {
-    if (e.type === 'sticker') throw badRequest('Стикеры пока недоступны', 'VALIDATION_ERROR')
+    // a sticker message: its text is the fallback ("<emoji> Стикер"), the entity names the sticker
+    if (e.type === 'sticker') {
+      if (!isKnownSticker(e.sticker_id) || entities.length > 1) throw badRequest('Invalid sticker', 'VALIDATION_ERROR')
+      return { type: 'sticker', sticker_id: e.sticker_id }
+    }
     if (e.type === 'post') {
       if (typeof e.post_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(e.post_id)) throw badRequest('Invalid post entity', 'VALIDATION_ERROR')
       return { type: 'post', post_id: e.post_id }

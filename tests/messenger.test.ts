@@ -226,6 +226,33 @@ describe('messenger: chats and messages', () => {
   })
 })
 
+describe('messenger: stickers', () => {
+  test('packs are on for everyone and can be removed and added back', async () => {
+    const user = await createUser()
+    expect((await api('GET', `${M}/stickers/status`, as(user))).body).toEqual({ enabled: true })
+    const packs = (await api('GET', `${M}/stickers/packs`, as(user))).body
+    expect(packs).toMatchObject({ enabled: true, installedPackIds: ['chechik'], packs: [{ id: 'chechik', name: 'Чечик' }] })
+    expect(packs.packs[0].stickerIds).toHaveLength(61)
+
+    expect((await api('DELETE', `${M}/stickers/packs/chechik`, as(user))).body).toEqual({ success: true })
+    expect((await api('GET', `${M}/stickers/packs`, as(user))).body.installedPackIds).toEqual([])
+    await api('PUT', `${M}/stickers/packs/chechik`, as(user))
+    expect((await api('GET', `${M}/stickers/packs`, as(user))).body.installedPackIds).toEqual(['chechik'])
+    expect((await api('PUT', `${M}/stickers/packs/nope`, as(user))).status).toBe(404)
+  })
+
+  test('a sticker message keeps its entity; unknown stickers are refused', async () => {
+    const [alice, bob] = [await createUser(), await createUser()]
+    const sent = await send(alice, bob, '🎀 Стикер', { entities: [{ type: 'sticker', sticker_id: 'chechik/02' }] })
+    expect(sent.entities).toEqual([{ type: 'sticker', sticker_id: 'chechik/02' }])
+    const list = (await api('GET', `${M}/chats/${sent.chat_id}/messages`, as(bob))).body
+    expect(JSON.stringify(list)).toContain('"sticker_id":"chechik/02"')
+
+    const bad = await api('POST', `${M}/users/${bob.id}/messages`, { ...as(alice), body: { text: '? Стикер', entities: [{ type: 'sticker', sticker_id: 'chechik/99' }] } })
+    expect(bad.status).toBe(400)
+  })
+})
+
 describe('messenger: files', () => {
   async function upload(user: TestUser, bytes: Uint8Array, mime: string, finalize: Record<string, unknown> = {}) {
     const init = await api('POST', `${M}/media/upload/init`, { ...as(user), body: { mime, size: bytes.length, totalParts: 1 } })
