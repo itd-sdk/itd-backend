@@ -6,7 +6,7 @@ import { follows, users, winterPlayers, winterScores } from '../../db/schema'
 import { errorMeta, logger } from '../../lib/logger'
 import { redis, rk } from '../../redis'
 import { addProgress, readProgress, type Progress } from './progress'
-import { join, leave, move, players, publicRooms, relay, scene, scoop, throwBall, type Outgoing, type Player } from './world'
+import { connect, connected, disconnect, join, leave, move, players, publicRooms, relay, scene, scoop, throwBall, type Outgoing, type Player } from './world'
 
 /*
  * The game socket, /newyear/ws. The client sends JSON {t: ...}; the first message is
@@ -50,7 +50,7 @@ async function friendsOf(userId: string) {
     .limit(200)
   return rows.map((r) => {
     const room = players.get(r.id)?.room
-    return { ...r, online: players.has(r.id), room: room ? { code: room.code, players: room.players.size } : null }
+    return { ...r, online: connected.has(r.id), room: room ? { code: room.code, players: room.players.size } : null }
   })
 }
 
@@ -98,12 +98,6 @@ async function hello(session: Session, m: Record<string, unknown>, send: (messag
     row ??= (await db.select().from(winterPlayers).where(eq(winterPlayers.userId, userId)))[0]!
   }
   if (session.closed) return
-  // one session per account: the older one is let go
-  const previous = players.get(userId)
-  if (previous) {
-    leave(previous)
-    previous.send({ t: 'error', code: 'kicked' })
-  }
   session.progress = readProgress(row.progress)
   const look = row.look ?? (m.look && typeof m.look === 'object' ? (m.look as Record<string, unknown>) : null)
   session.player = {
@@ -122,7 +116,7 @@ async function hello(session: Session, m: Record<string, unknown>, send: (messag
     dirty: false,
     send
   }
-  players.set(userId, session.player)
+  connect(session.player)
   send({ t: 'welcome', id: session.player.id })
 }
 
@@ -175,7 +169,7 @@ async function handle(session: Session, m: Record<string, unknown>) {
       return throwBall(player, m)
     case 'presence': {
       const ids = Array.isArray(m.itdIds) ? m.itdIds.filter((id): id is string => typeof id === 'string').slice(0, 200) : []
-      return send({ t: 'presence', online: ids.filter((id) => players.has(id)) })
+      return send({ t: 'presence', online: ids.filter((id) => connected.has(id)) })
     }
     case 'rooms':
       return send({ t: 'rooms', rooms: publicRooms() })
@@ -191,10 +185,12 @@ async function handle(session: Session, m: Record<string, unknown>) {
     case 'itdNotifications':
       return send({ t: 'itdNotifications', items: [] })
     case 'invite': {
-      const target = typeof m.itdId === 'string' ? players.get(m.itdId) : undefined
-      if (!target || !player.room) return send({ t: 'error', code: 'not-online' })
-      target.send({ t: 'invite', from: { id: player.userId, name: player.name }, code: player.room.code, kind: player.room.kind })
-      return send({ t: 'invited', itdId: target.userId })
+      const targets = typeof m.itdId === 'string' ? connected.get(m.itdId) : undefined
+      if (!targets || !player.room) return send({ t: 'error', code: 'not-online' })
+      for (const target of targets) {
+        target.send({ t: 'invite', from: { id: player.userId, name: player.name }, code: player.room.code, kind: player.room.kind })
+      }
+      return send({ t: 'invited', itdId: m.itdId })
     }
     case 'progressAdd': {
       const unlocked = addProgress(session.progress!, m.event)
@@ -284,7 +280,7 @@ export const winterSocketModule = new Elysia().ws('/ws', {
         if (!session.player) await hello(session, message, send, () => ws.close(4001, 'unauthorized'))
         return
       }
-      if (session.player && players.get(session.player.userId) === session.player) await handle(session, message)
+      if (session.player) await handle(session, message)
     } catch (error) {
       logger.warn('winter socket message failed', errorMeta(error))
     }
@@ -295,10 +291,6 @@ export const winterSocketModule = new Elysia().ws('/ws', {
     sessions.delete(ws.id)
     if (!session) return
     session.closed = true
-    const player = session.player
-    if (player && players.get(player.userId) === player) {
-      leave(player)
-      players.delete(player.userId)
-    }
+    if (session.player) disconnect(session.player)
   }
 })

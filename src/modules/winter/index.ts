@@ -41,7 +41,7 @@ export const winterModule = new Elysia({ prefix: '/newyear', tags: ['Winter'] })
         case 'entrance':
           return { delay: 0 }
         case 'trail':
-          return { model: null }
+          return { model: null, completed: [], hunts: {} }
         case 'badges':
           return { list: [] }
         default:

@@ -31,6 +31,7 @@ describe('winter: the page api', () => {
     expect(ticket.body).toMatchObject({ id: user.id })
     expect(typeof ticket.body.token).toBe('string')
     expect((await root('POST', '/newyear/api/house', user, { kind: 'entrance', step: 0 })).body).toEqual({ delay: 0 })
+    expect((await root('POST', '/newyear/api/house', user, { kind: 'trail' })).body).toMatchObject({ completed: [] })
     expect((await root('POST', '/newyear/api/house', user, { kind: 'badges', ids: [user.id] })).body).toEqual({ list: [] })
     expect(typeof (await root('POST', '/newyear/api/house', user, { kind: 'card', owner: user.id })).body.error).toBe('string')
   })
@@ -133,12 +134,18 @@ describe('winter: the game socket', () => {
     b.socket.close()
   })
 
-  test('a second session takes over the account', async () => {
+  test('the menu socket stays; a second session in a room takes over', async () => {
     const user = await createUser()
     const first = await connect(user)
     await waitFor(() => !!first.last('welcome'))
+    first.send({ t: 'join', join: { mode: 'random' } })
+    await waitFor(() => !!first.last('room'))
     const second = await connect(user)
     await waitFor(() => !!second.last('welcome'))
+    await Bun.sleep(100)
+    expect(first.last('error')).toBeUndefined()
+    second.send({ t: 'join', join: { mode: 'random' } })
+    await waitFor(() => !!second.last('room'))
     await waitFor(() => first.last('error')?.code === 'kicked')
     first.socket.close()
     second.socket.close()

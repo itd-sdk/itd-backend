@@ -40,8 +40,23 @@ export type Room = {
 }
 
 const rooms = new Map<string, Room>()
-// the player of each signed-in user (one session per account)
+// the open sockets of each user: the game keeps one for its menu and opens another to play
+export const connected = new Map<string, Set<Player>>()
+// the one session of each user that is in a room
 export const players = new Map<string, Player>()
+
+export function connect(player: Player) {
+  const set = connected.get(player.userId) ?? new Set()
+  set.add(player)
+  connected.set(player.userId, set)
+}
+
+export function disconnect(player: Player) {
+  leave(player)
+  const set = connected.get(player.userId)
+  set?.delete(player)
+  if (set?.size === 0) connected.delete(player.userId)
+}
 
 const publicView = (p: Player) => ({ id: p.id, name: p.name, look: p.look, itdId: p.userId })
 const posView = (p: Player) => ({ id: p.id, ...p.pos })
@@ -100,6 +115,13 @@ export function join(player: Player, request: JoinRequest): string | null {
   }
   if (room.players.size >= ROOM_SIZE) return 'room-full'
   leave(player)
+  // one place in the town per account: an older session in a room (another tab) is let go
+  const other = players.get(player.userId)
+  if (other && other !== player) {
+    leave(other)
+    other.send({ t: 'error', code: 'kicked' })
+  }
+  players.set(player.userId, player)
   player.room = room
   player.pos = spawn()
   player.ammo = 3
@@ -131,6 +153,7 @@ export function leave(player: Player) {
   room.players.delete(player.id)
   delete room.scores[player.id]
   player.room = null
+  if (players.get(player.userId) === player) players.delete(player.userId)
   broadcast(room, { t: 'left', id: player.id })
   if (room.players.size === 0) rooms.delete(room.code)
 }
