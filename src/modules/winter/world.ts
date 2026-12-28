@@ -1,4 +1,5 @@
 import { clipThrow, Snowfight } from './fight'
+import { freePlot, leaveHome, showLane, takePlot, type HouseInfo } from './homes'
 import { Bonfire, Duets, Train } from './scenes'
 import { EXITS, ZONES } from './town'
 
@@ -29,6 +30,7 @@ export type Player = {
   lastThrow: number
   room: Room | null
   staff?: boolean
+  house?: HouseInfo | null
   // moved since the last broadcast
   dirty: boolean
   send: (message: Outgoing) => void
@@ -44,6 +46,8 @@ export type Room = {
   fire: Bonfire
   fight: Snowfight
   duets: Duets
+  // the plots of the lane: player ids by plot
+  plots: (string | null)[]
 }
 
 const rooms = new Map<string, Room>()
@@ -60,6 +64,7 @@ export function connect(player: Player) {
 }
 
 export function disconnect(player: Player) {
+  leaveHome(player)
   leave(player)
   const set = connected.get(player.userId)
   set?.delete(player)
@@ -77,7 +82,7 @@ function newCode() {
 }
 
 function newRoom(kind: Room['kind']) {
-  const room = { code: newCode(), kind, players: new Map(), scores: {}, nextBall: 1 } as unknown as Room
+  const room = { code: newCode(), kind, players: new Map(), scores: {}, nextBall: 1, plots: [] } as unknown as Room
   const member = (id: string) => room.players.get(id)
   const at = (zone: string) => (id: string) => {
     const p = member(id)
@@ -161,8 +166,10 @@ export function join(player: Player, request: JoinRequest): string | null {
   player.doing = null
   room.players.set(player.id, player)
   room.scores[player.id] = 0
+  takePlot(room, player)
   sendRoom(player)
   broadcast(room, { t: 'joined', player: publicView(player), pos: player.pos }, player)
+  showLane(room)
   return null
 }
 
@@ -193,9 +200,11 @@ export function leave(player: Player) {
   room.duets.leave(player.id)
   room.players.delete(player.id)
   delete room.scores[player.id]
+  freePlot(room, player)
   player.room = null
   if (players.get(player.userId) === player) players.delete(player.userId)
   broadcast(room, { t: 'left', id: player.id })
+  showLane(room)
   if (room.players.size === 0) rooms.delete(room.code)
 }
 
@@ -222,6 +231,7 @@ export function move(player: Player, m: Record<string, unknown>) {
     player.dirty = true
     // the mover learns where it came out
     player.send({ t: 'state', positions: [posView(player)] })
+    if (exit.to === 'lane') showLane(player.room, player)
     return
   }
   player.pos = { ...pose, x, y, moving: m.moving === true, zone: player.pos.zone }
@@ -347,6 +357,7 @@ export function teleport(player: Player, zone: string, x: number, y: number) {
   player.pos = { ...player.pos, zone, x: Math.min(z.w, Math.max(0, x)), y: Math.min(z.h, Math.max(0, y)), moving: false }
   player.dirty = true
   player.send({ t: 'moved', zone, x: player.pos.x, y: player.pos.y })
+  if (zone === 'lane') showLane(player.room, player)
   return true
 }
 

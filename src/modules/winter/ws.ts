@@ -7,6 +7,7 @@ import { errorMeta, logger } from '../../lib/logger'
 import { redis, rk } from '../../redis'
 import { eventView, isBanned, isMuted, isOff, loadState, rememberSpeech, reportSpeech, runAdmin } from './admin'
 import { addProgress, readProgress, type Progress } from './progress'
+import { furniture, gramophone, knock, loadHouse } from './homes'
 import { fishing } from './scenes'
 import {
   askFire,
@@ -153,9 +154,11 @@ async function hello(session: Session, m: Record<string, unknown>, send: (messag
     staff: session.staff,
     send
   }
+  await loadHouse(session.player)
+  if (session.closed) return
   connect(session.player)
   byPlayer.set(session.player.id, session)
-  send({ t: 'welcome', id: session.player.id, event: eventView(), ...(session.staff && { staff: 'all' }) })
+  send({ t: 'welcome', id: session.player.id, itdId: userId, event: eventView(), ...(session.staff && { staff: 'all' }) })
 }
 
 async function handle(session: Session, m: Record<string, unknown>) {
@@ -224,6 +227,12 @@ async function handle(session: Session, m: Record<string, unknown>) {
       const angler = { key: player.id, pos: player.pos, send }
       return m.t === 'fishCast' ? sea.cast(angler) : m.t === 'fishStrike' ? sea.strike(angler) : sea.land(angler)
     }
+    case 'knock':
+      return knock(player, m.id)
+    case 'record':
+      return gramophone(player, m)
+    case 'furniture':
+      return furniture(player, m)
     case 'fishCancel':
       return sea.cancel(player.id)
     case 'admin': {

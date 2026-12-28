@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { radiusAt, Snowfight } from '../src/modules/winter/fight'
 import { addProgress, newProgress } from '../src/modules/winter/progress'
+import { checkLayout, startingLayout } from '../src/modules/winter/house'
 import { Bonfire, duetMark, Duets, fishing, Train } from '../src/modules/winter/scenes'
 import { eq } from 'drizzle-orm'
 import { db } from '../src/db/client'
@@ -39,6 +40,49 @@ describe('winter: the page api', () => {
     expect((await root('POST', '/newyear/api/house', user, { kind: 'trail' })).body).toMatchObject({ completed: [] })
     expect((await root('POST', '/newyear/api/house', user, { kind: 'badges', ids: [user.id] })).body).toEqual({ list: [] })
     expect(typeof (await root('POST', '/newyear/api/house', user, { kind: 'card', owner: user.id })).body.error).toBe('string')
+  })
+})
+
+describe('winter: houses', () => {
+  test('the starting layouts pass the layout rules, broken ones do not', () => {
+    for (const model of [0, 1, 2]) expect(checkLayout(startingLayout(model))).toBe('')
+    const l = startingLayout(0)
+    expect(checkLayout({ ...l, items: l.items.filter((i) => i.k !== 'fir') })).toBe('Ёлка и стол должны остаться в доме')
+    expect(checkLayout({ ...l, items: [...l.items, { k: 'p40', x: 5, y: 5, r: 0 }] })).toBe('Этого предмета нет в кладовке')
+    expect(checkLayout({ ...l, items: l.items.map((i) => (i.k === 'seat' ? { ...i, x: 8, y: 9 } : i)) })).toBe('Оставь вход свободным')
+    expect(checkLayout({ ...l, items: l.items.map((i) => (i.k === 'seat' ? { ...i, x: 0 } : i)) })).toBe('Подвинь чуть дальше от стены')
+    expect(checkLayout({ ...l, items: l.items.map((i) => (i.k === 'lamp' ? { ...i, top: true } : i)) })).toBe('Выбери стол, комод или табурет')
+    const seat = l.items.find((i) => i.k === 'seat')!
+    expect(checkLayout({ ...l, items: l.items.map((i) => (i.k === 'lamp' ? { ...i, x: seat.x, y: seat.y, top: true } : i)) })).toBe('')
+  })
+
+  test('moving in, arranging, opening the door, the tree card and badges', async () => {
+    const [ann, ben] = [await createUser(), await createUser()]
+    const house = (user: TestUser, body: Record<string, unknown>) => root('POST', '/newyear/api/house', user, body).then((r) => r.body)
+    expect(await house(ann, { kind: 'view' })).toMatchObject({ own: true, owner: ann.id, model: null, layout: null, wallet: 60 })
+    expect((await house(ann, { kind: 'trail' })).model).toBeNull()
+    expect((await house(ben, { kind: 'view', owner: ann.id })).error).toMatch(/закрыт/)
+    expect((await house(ann, { kind: 'moveIn', id: crypto.randomUUID(), model: 7, price: 60 })).error).toBe('Такого дома нет')
+    expect(await house(ann, { kind: 'moveIn', id: crypto.randomUUID(), model: 1, price: 60 })).toMatchObject({ kind: 'moveIn' })
+    expect((await house(ann, { kind: 'moveIn', id: crypto.randomUUID(), model: 2, price: 60 })).error).toBe('У тебя уже есть дом')
+    const mine = await house(ann, { kind: 'view' })
+    expect(mine).toMatchObject({ model: 1, revision: 0, wallet: 0, guests: false, visible: true })
+    expect(mine.code).toMatch(/^[a-f0-9]{36}$/)
+    expect((await house(ann, { kind: 'trail' })).model).toBe(1)
+
+    const moved = { ...mine.layout, items: mine.layout.items.map((i: any) => (i.k === 'seat' ? { ...i, x: 11 } : i)) }
+    expect(await house(ann, { kind: 'layout', id: crypto.randomUUID(), layout: moved, revision: 0, surfaces: true })).toMatchObject({ revision: 1 })
+    expect((await house(ann, { kind: 'layout', id: crypto.randomUUID(), layout: moved, revision: 0 })).error).toMatch(/изменился/)
+    const broken = { ...moved, items: moved.items.filter((i: any) => i.k !== 'table') }
+    expect((await house(ann, { kind: 'layout', id: crypto.randomUUID(), layout: broken, revision: 1 })).error).toBe('Ёлка и стол должны остаться в доме')
+
+    expect((await house(ben, { kind: 'view', owner: ann.id })).error).toMatch(/закрыт/)
+    expect(await house(ben, { kind: 'view', code: mine.code })).toMatchObject({ own: false, owner: ann.id, model: 1 })
+    await house(ann, { kind: 'privacy', id: crypto.randomUUID(), visible: true, guests: true, revision: 1 })
+    expect(await house(ben, { kind: 'view', owner: ann.id })).toMatchObject({ own: false, guests: true, layout: { items: expect.any(Array) } })
+    expect(await house(ben, { kind: 'card', owner: ann.id })).toMatchObject({ owner: ann.id, tree: [], visible: true })
+    expect((await house(ben, { kind: 'card', owner: ben.id })).error).toBeDefined()
+    expect(await house(ben, { kind: 'badges', ids: [ann.id, ben.id] })).toEqual({ list: [ann.id] })
   })
 })
 
@@ -191,6 +235,47 @@ describe('winter: the game socket', () => {
     await waitFor(() => a.last('admin')?.id === 10)
     a.socket.close()
     c.socket.close()
+  })
+
+  test('a house: knocking, going in, sitting down and the lamp', async () => {
+    const [host, guest] = [await createUser(), await createUser()]
+    const house = (user: TestUser, body: Record<string, unknown>) => root('POST', '/newyear/api/house', user, body)
+    await house(host, { kind: 'moveIn', id: crypto.randomUUID(), model: 0, price: 60 })
+    const h = await connect(host)
+    const g = await connect(guest)
+    await waitFor(() => !!h.last('welcome') && !!g.last('welcome'))
+    h.send({ t: 'join', join: { mode: 'create' } })
+    await waitFor(() => !!h.last('room'))
+    g.send({ t: 'join', join: { mode: 'code', code: h.last('room').code } })
+    await waitFor(() => !!g.last('room'))
+    const hostId = h.last('welcome').id
+
+    g.send({ t: 'knock', id: hostId })
+    await waitFor(() => g.last('door')?.answer === 'shut')
+    g.send({ t: 'record', action: 'listen', owner: host.id })
+    await waitFor(() => g.last('record')?.state === 'closed')
+    await house(host, { kind: 'privacy', id: crypto.randomUUID(), visible: true, guests: true, revision: 0 })
+    await Bun.sleep(100)
+    g.send({ t: 'knock', id: hostId })
+    await waitFor(() => g.last('door')?.answer === 'open')
+    await waitFor(() => h.last('visitor')?.name === guest.username)
+
+    h.send({ t: 'record', action: 'listen', owner: host.id })
+    g.send({ t: 'record', action: 'listen', owner: host.id })
+    await waitFor(() => h.last('record')?.state === 'ready' && g.last('record')?.state === 'ready')
+    expect(g.last('furniture')).toMatchObject({ owner: host.id, snapshot: true })
+    g.send({ t: 'furniture', action: 'use', key: 'seat', at: 0 })
+    await waitFor(() => h.last('furniture')?.changes[0]?.actor?.name === guest.username)
+    h.send({ t: 'furniture', action: 'use', key: 'seat', at: 0 })
+    await waitFor(() => h.last('furniture')?.occupied === true)
+    h.send({ t: 'furniture', action: 'use', key: 'lamp', at: 0 })
+    await waitFor(() => g.last('furniture')?.changes[0]?.key === 'lamp')
+    expect(g.last('furniture').changes[0].value).toBe(1)
+    g.send({ t: 'record', action: 'leave' })
+    await waitFor(() => h.last('furniture')?.changes[0]?.key === 'seat' && h.last('furniture').changes[0].value === 0)
+    expect((await house(host, { kind: 'view' })).body.decor).toEqual({ lamp: 1 })
+    h.socket.close()
+    g.socket.close()
   })
 
   test('the menu socket stays; a second session in a room takes over', async () => {

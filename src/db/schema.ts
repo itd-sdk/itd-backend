@@ -779,3 +779,24 @@ export const winterScores = pgTable(
   },
   (t) => [primaryKey({ columns: [t.userId, t.game] }), index('winter_scores_board_idx').on(t.game, t.score)]
 )
+
+// a player's house on the lane behind the yard: model, furniture layout, who may come in
+export const winterHouses = pgTable(
+  'winter_houses',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    model: integer('model').notNull(),
+    layout: jsonb('layout').notNull(),
+    revision: integer('revision').notNull().default(0),
+    visible: boolean('visible').notNull().default(true),
+    guests: boolean('guests').notNull().default(false),
+    // the link that lets someone in: /newyear?home=<code>
+    code: text('code').notNull(),
+    decor: jsonb('decor').$type<Record<string, number>>().notNull().default({}),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow()
+  },
+  (t) => [uniqueIndex('winter_houses_code_idx').on(t.code)]
+)

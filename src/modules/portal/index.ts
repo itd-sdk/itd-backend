@@ -9,7 +9,7 @@ export const portalModule = new Elysia({ tags: ['Platform'] })
     '/v1/portal',
     () =>
       config.winter.enabled
-        ? { active: true, title: config.winter.title, url: `${config.publicUrl}/newyear`, visits: false, badges: false }
+        ? { active: true, title: config.winter.title, url: `${config.publicUrl}/newyear`, visits: true, badges: true }
         : { active: config.portal.active && !!config.portal.url, title: config.portal.title, url: config.portal.url },
     {
       response: t.Object({

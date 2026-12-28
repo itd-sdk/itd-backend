@@ -3,6 +3,7 @@ import { config } from '../../config'
 import { notFound } from '../../lib/errors'
 import { authPlugin } from '../../plugins/auth'
 import { redis } from '../../redis'
+import { HouseError, houseOf, houseRequest } from './house'
 import { ticketKey, winterSocketModule } from './ws'
 
 /*
@@ -32,20 +33,18 @@ export const winterModule = new Elysia({ prefix: '/newyear', tags: ['Winter'] })
     },
     { user: true, detail: { summary: 'A one-time ticket to sign in to the game socket' } }
   )
-  // the game's requests through the page: the entrance queue, tree badges of usernames, trees and house games
+  // the game's requests through the page: the entrance queue, the trail of finished jobs, houses, trees and badges
   .post(
     '/api/house',
-    ({ body }) => {
+    async ({ body, me }) => {
       const data = body as Record<string, unknown>
-      switch (data.kind) {
-        case 'entrance':
-          return { delay: 0 }
-        case 'trail':
-          return { model: null, completed: [], hunts: {} }
-        case 'badges':
-          return { list: [] }
-        default:
-          return { error: 'Пока недоступно' }
+      if (data.kind === 'entrance') return { delay: 0 }
+      if (data.kind === 'trail') return { model: (await houseOf(me.id))?.model ?? null, completed: [], hunts: {} }
+      try {
+        return await houseRequest(me, data)
+      } catch (error) {
+        if (error instanceof HouseError) return { error: error.message }
+        throw error
       }
     },
     { user: true, body: House, detail: { summary: 'Requests of the game through the page' } }
