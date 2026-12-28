@@ -636,7 +636,7 @@ if (WINTER_SOURCE && (await exists(join(WINTER_SOURCE, 'client.html')))) {
     delete manifest.expires
     await writeFile(join(target, name), JSON.stringify(manifest))
   }
-  if (absent) warn(`the winter game: ${absent} packs are not in itd-frontend (events/newyear/play/content), it will not start — re-run itd-frontend/main.py`)
+  if (absent) warn(`the winter game: ${absent} packs are not in itd-frontend (events/newyear/play/content): the game loads them from the CDN of итд.com (the menu, town and world parts are needed to start) — re-run itd-frontend/main.py`)
   winterGame = true
   console.log(`winter game: ${local} packs served locally`)
 }
