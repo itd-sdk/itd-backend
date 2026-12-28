@@ -2,11 +2,32 @@ import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { config } from '../../config'
 import { db } from '../../db/client'
-import { follows, users, winterPlayers, winterScores } from '../../db/schema'
+import { accounts, follows, users, winterPlayers, winterScores } from '../../db/schema'
 import { errorMeta, logger } from '../../lib/logger'
 import { redis, rk } from '../../redis'
+import { eventView, isBanned, isMuted, isOff, loadState, rememberSpeech, reportSpeech, runAdmin } from './admin'
 import { addProgress, readProgress, type Progress } from './progress'
-import { connect, connected, disconnect, join, leave, move, players, publicRooms, relay, scene, scoop, throwBall, type Outgoing, type Player } from './world'
+import { fishing } from './scenes'
+import {
+  askFire,
+  askTrain,
+  connect,
+  connected,
+  disconnect,
+  duet,
+  join,
+  leave,
+  move,
+  players,
+  publicRooms,
+  relay,
+  scene,
+  scoop,
+  street,
+  throwBall,
+  type Outgoing,
+  type Player
+} from './world'
 
 /*
  * The game socket, /newyear/ws. The client sends JSON {t: ...}; the first message is
@@ -16,6 +37,7 @@ import { connect, connected, disconnect, join, leave, move, players, publicRooms
 
 type Session = {
   player: Player | null
+  staff: boolean
   progress: Progress | null
   seeds: Map<string, number>
   budget: number
@@ -24,6 +46,7 @@ type Session = {
 }
 
 const sessions = new Map<string, Session>()
+const byPlayer = new Map<string, Session>()
 // up to 40 messages a second on average, bursts of 80
 const RATE = 40
 const BURST = 80
@@ -34,6 +57,16 @@ const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max
 async function saveProgress(userId: string, progress: Progress) {
   await db.update(winterPlayers).set({ progress, updatedAt: new Date() }).where(eq(winterPlayers.userId, userId))
 }
+
+// fishing on the quay; a catch counts toward the angler's progress here, the client doesn't report it
+const sea = fishing(async (playerId, caught) => {
+  const session = byPlayer.get(playerId)
+  if (!session?.player || !session.progress) return
+  const unlocked = addProgress(session.progress, { kind: 'catch', catch: caught })
+  if (unlocked === null) return
+  await saveProgress(session.player.userId, session.progress)
+  session.player.send({ t: 'progress', progress: session.progress, unlocked })
+})
 
 async function friendsOf(userId: string) {
   // mutual follows
@@ -80,15 +113,17 @@ async function board(game: string, userId: string, limit: number) {
 
 async function hello(session: Session, m: Record<string, unknown>, send: (message: Outgoing) => void, close: () => void) {
   const userId = typeof m.token === 'string' ? await redis.getdel(ticketKey(m.token)) : null
+  await loadState()
   if (!userId || !config.winter.enabled) {
     send({ t: 'error', code: config.winter.enabled ? 'unauthorized' : 'closed' })
     return close()
   }
   const [user] = await db
-    .select({ id: users.id, name: users.displayName, handle: users.username, avatar: users.avatar, banned: users.isBanned })
+    .select({ id: users.id, name: users.displayName, handle: users.username, roles: accounts.roles, banned: users.isBanned })
     .from(users)
+    .innerJoin(accounts, eq(accounts.id, users.id))
     .where(eq(users.id, userId))
-  if (!user || user.banned) {
+  if (!user || user.banned || isBanned(user.id)) {
     send({ t: 'error', code: user ? 'banned' : 'unauthorized' })
     return close()
   }
@@ -99,6 +134,7 @@ async function hello(session: Session, m: Record<string, unknown>, send: (messag
   }
   if (session.closed) return
   session.progress = readProgress(row.progress)
+  session.staff = user.roles.includes('admin')
   const look = row.look ?? (m.look && typeof m.look === 'object' ? (m.look as Record<string, unknown>) : null)
   session.player = {
     id: crypto.randomUUID().slice(0, 8),
@@ -114,10 +150,12 @@ async function hello(session: Session, m: Record<string, unknown>, send: (messag
     lastThrow: -Infinity,
     room: null,
     dirty: false,
+    staff: session.staff,
     send
   }
   connect(session.player)
-  send({ t: 'welcome', id: session.player.id })
+  byPlayer.set(session.player.id, session)
+  send({ t: 'welcome', id: session.player.id, event: eventView(), ...(session.staff && { staff: 'all' }) })
 }
 
 async function handle(session: Session, m: Record<string, unknown>) {
@@ -125,6 +163,7 @@ async function handle(session: Session, m: Record<string, unknown>) {
   const send = player.send
   switch (m.t) {
     case 'join': {
+      if (isOff('entry') && !session.staff && !player.room) return send({ t: 'error', code: 'closed' })
       const error = join(player, (m.join ?? {}) as Record<string, unknown>)
       if (error) send({ t: 'error', code: error })
       return
@@ -156,12 +195,46 @@ async function handle(session: Session, m: Record<string, unknown>) {
     case 'say': {
       const text = str(m.text, 200).trim()
       if (!text || !player.room) return
-      relay(
-        player,
-        { t: 'said', id: player.id, name: player.name, account: player.account, key: crypto.randomUUID(), text, zone: player.pos.zone },
-        true
-      )
+      if (isMuted(player.userId)) return send({ t: 'speechNotice', text: 'Чат для тебя закрыт' })
+      if (isOff('chat') && !session.staff) return send({ t: 'speechNotice', text: 'Чат в городе на время выключен' })
+      const key = crypto.randomUUID()
+      rememberSpeech(key, { text, sender: { id: player.userId, name: player.name, handle: '@' + player.handle } })
+      relay(player, { t: 'said', id: player.id, name: player.name, account: player.account, key, text, zone: player.pos.zone }, true)
       return
+    }
+    case 'reportSpeech':
+      if (typeof m.key === 'string' && (await reportSpeech(player.userId, m.key))) {
+        send({ t: 'speechNotice', text: 'Жалоба отправлена. Спасибо!' })
+      }
+      return
+    case 'train':
+      return askTrain(player, m)
+    case 'fire':
+      return askFire(player, m)
+    case 'snowfight':
+      return player.room?.fight.op(player.id, m.op, Date.now())
+    case 'street':
+      return street(player, m)
+    case 'duet':
+      return duet(player, m)
+    case 'fishCast':
+    case 'fishStrike':
+    case 'fishLand': {
+      if (!player.room) return
+      const angler = { key: player.id, pos: player.pos, send }
+      return m.t === 'fishCast' ? sea.cast(angler) : m.t === 'fishStrike' ? sea.strike(angler) : sea.land(angler)
+    }
+    case 'fishCancel':
+      return sea.cancel(player.id)
+    case 'admin': {
+      const id = typeof m.id === 'number' ? m.id : 0
+      if (!session.staff) return send({ t: 'admin', id, ok: false, error: 'Нет доступа' })
+      try {
+        const data = await runAdmin(player, (m.cmd ?? {}) as Record<string, unknown>)
+        return send({ t: 'admin', id, ok: true, data })
+      } catch (error) {
+        return send({ t: 'admin', id, ok: false, error: error instanceof Error ? error.message : 'Не получилось' })
+      }
     }
     case 'scoop':
       return scoop(player)
@@ -239,7 +312,7 @@ async function handle(session: Session, m: Record<string, unknown>) {
       return send({ t: 'friendsBoard', game, rows: rows.map((r, i) => ({ rank: i + 1, ...r, me: r.id === player.userId })) })
     }
     default:
-      // the game's other parts (quests, races, fishing, houses, …) have no server in openitd yet
+      // the game's other parts (daily quests, sled races, …) have no server in openitd yet
       return
   }
 }
@@ -249,7 +322,7 @@ export const winterSocketModule = new Elysia().ws('/ws', {
   maxPayloadLength: 64 * 1024,
 
   open(ws) {
-    sessions.set(ws.id, { player: null, progress: null, seeds: new Map(), budget: BURST, budgetAt: Date.now(), closed: false })
+    sessions.set(ws.id, { player: null, staff: false, progress: null, seeds: new Map(), budget: BURST, budgetAt: Date.now(), closed: false })
   },
 
   async message(ws, raw) {
@@ -291,6 +364,10 @@ export const winterSocketModule = new Elysia().ws('/ws', {
     sessions.delete(ws.id)
     if (!session) return
     session.closed = true
-    if (session.player) disconnect(session.player)
+    if (session.player) {
+      sea.forget(session.player.id)
+      byPlayer.delete(session.player.id)
+      disconnect(session.player)
+    }
   }
 })

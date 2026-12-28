@@ -1,3 +1,5 @@
+import { clipThrow, Snowfight } from './fight'
+import { Bonfire, Duets, Train } from './scenes'
 import { EXITS, ZONES } from './town'
 
 /*
@@ -26,6 +28,7 @@ export type Player = {
   lastScoop: number
   lastThrow: number
   room: Room | null
+  staff?: boolean
   // moved since the last broadcast
   dirty: boolean
   send: (message: Outgoing) => void
@@ -37,9 +40,14 @@ export type Room = {
   players: Map<string, Player>
   scores: Record<string, number>
   nextBall: number
+  train: Train
+  fire: Bonfire
+  fight: Snowfight
+  duets: Duets
 }
 
 const rooms = new Map<string, Room>()
+export const allRooms = () => [...rooms.values()]
 // the open sockets of each user: the game keeps one for its menu and opens another to play
 export const connected = new Map<string, Set<Player>>()
 // the one session of each user that is in a room
@@ -67,6 +75,35 @@ function newCode() {
     if (!rooms.has(code)) return code
   }
 }
+
+function newRoom(kind: Room['kind']) {
+  const room = { code: newCode(), kind, players: new Map(), scores: {}, nextBall: 1 } as unknown as Room
+  const member = (id: string) => room.players.get(id)
+  const at = (zone: string) => (id: string) => {
+    const p = member(id)
+    return p?.pos.zone === zone ? p.pos : undefined
+  }
+  room.train = new Train(Date.now(), at('plaza'), () => broadcast(room, trainView(room)))
+  room.fire = new Bonfire(Date.now(), at('cape'), (log) => broadcast(room, fireView(room, log)))
+  room.fight = new Snowfight({
+    publish: (fight, hurt) => broadcast(room, { t: 'snowfight', fight, now: Date.now(), ...(hurt && { hurt }) }),
+    error: (id, reason) => member(id)?.send({ t: 'snowfightError', reason }),
+    position: (id) => member(id)?.pos,
+    name: (id) => member(id)?.name ?? '',
+    refill: (id) => {
+      const p = member(id)
+      if (!p) return
+      p.ammo = MAX_AMMO
+      p.send({ t: 'ammo', ammo: p.ammo })
+    }
+  })
+  room.duets = new Duets((id, m) => member(id)?.send(m))
+  rooms.set(room.code, room)
+  return room
+}
+
+const trainView = (room: Room) => ({ t: 'train', train: room.train.state, now: Date.now() })
+const fireView = (room: Room, log?: string) => ({ t: 'fire', fire: room.fire.state, now: Date.now(), ...(log && { log }) })
 
 function spawn(): Pos {
   const { x, y } = ZONES.plaza!.spawn
@@ -97,17 +134,13 @@ export function join(player: Player, request: JoinRequest): string | null {
     room = players.get(request.itdId)?.room ?? undefined
     if (!room) return 'room-not-found'
   } else if (request.mode === 'create') {
-    room = { code: newCode(), kind: 'private', players: new Map(), scores: {}, nextBall: 1 }
-    rooms.set(room.code, room)
+    room = newRoom('private')
   } else {
     // random: the fullest public room with a free place, so players meet
     room = [...rooms.values()]
       .filter((r) => r.kind === 'public' && r.players.size < ROOM_SIZE)
       .sort((a, b) => b.players.size - a.players.size)[0]
-    if (!room) {
-      room = { code: newCode(), kind: 'public', players: new Map(), scores: {}, nextBall: 1 }
-      rooms.set(room.code, room)
-    }
+    room ??= newRoom('public')
   }
   if (room === player.room) {
     sendRoom(player)
@@ -145,11 +178,19 @@ function sendRoom(player: Player) {
     scores: room.scores,
     ammo: player.ammo
   })
+  player.send(trainView(room))
+  player.send(fireView(room))
+  if (room.fight.fight) player.send({ t: 'snowfight', fight: room.fight.fight, now: Date.now() })
 }
 
 export function leave(player: Player) {
   const room = player.room
   if (!room) return
+  const now = Date.now()
+  room.train.release(player.id, now)
+  room.fire.release(player.id)
+  room.fight.release(player.id, now)
+  room.duets.leave(player.id)
   room.players.delete(player.id)
   delete room.scores[player.id]
   player.room = null
@@ -219,15 +260,17 @@ export function throwBall(player: Player, m: Record<string, unknown>) {
   player.lastThrow = now
   player.ammo -= cost
   player.send({ t: 'ammo', ammo: player.ammo })
-  // range 50..190 by power, 290 px/s
-  const { x, y, zone } = player.pos
+  // range 50..190 by power, 290 px/s; a rider throws from its seat on the train
+  const { zone } = player.pos
+  const { x, y } = (zone === 'plaza' && room.train.rider(player.id, Date.now())) || player.pos
   const dx = num(m.tx, x) - x
   const dy = num(m.ty, y) - y
   const length = Math.hypot(dx, dy)
   const reach = 50 + 140 * Math.min(1, Math.max(0, num(m.power, 0)))
   const distance = length > 1e-6 && length < 50 ? Math.max(1, length) : reach
   const [ux, uy] = length > 1e-6 ? [dx / length, dy / length] : [0, 1]
-  const flight = { tx: x + ux * distance, ty: y + uy * distance, flight: distance / 290 }
+  let flight = { tx: x + ux * distance, ty: y + uy * distance, flight: distance / 290 }
+  if (!heavy && room.fight.active(player.id)) flight = clipThrow({ x, y }, { x: flight.tx, y: flight.ty }, flight.flight)
   const ballId = room.nextBall++
   broadcast(room, { t: 'ball', ballId, by: player.id, x, y, ...flight, ...(heavy && { heavy }) })
   setTimeout(() => {
@@ -241,11 +284,76 @@ export function throwBall(player: Player, m: Record<string, unknown>) {
       if (d <= best) [target, best] = [p, d]
     }
     if (!target) return broadcast(room, { t: 'splash', ballId, x: flight.tx, y: flight.ty })
+    room.fight.hit(player.id, target.id, Date.now())
     room.scores[player.id] = (room.scores[player.id] ?? 0) + 1
     broadcast(room, { t: 'hit', ballId, by: player.id, target: target.id, x: flight.tx, y: flight.ty })
     broadcast(room, { t: 'scores', scores: room.scores })
   }, flight.flight * 1000)
 }
+
+// ---- the shared scenes of a room
+
+export function askTrain(player: Player, m: Record<string, unknown>) {
+  const room = player.room
+  if (!room) return
+  // the switches and the fast pace are for everyone in openitd
+  const error = room.train.ask(player.id, m, Date.now(), true)
+  if (error) return player.send({ t: 'trainError', reason: error })
+  if (m.action === 'leave') {
+    player.pos = { ...player.pos, x: num(m.x, player.pos.x), y: num(m.y, player.pos.y) }
+    player.dirty = true
+  }
+}
+
+export function askFire(player: Player, m: Record<string, unknown>) {
+  const room = player.room
+  if (!room) return
+  if (m.action === 'stand') {
+    const to = room.fire.stand(player.id, { x: num(m.x, player.pos.x), y: num(m.y, player.pos.y) })
+    if (to) {
+      player.pos = { ...player.pos, ...to }
+      player.dirty = true
+    }
+    return
+  }
+  const error = m.action === 'sit' ? room.fire.sit(player.id, num(m.seat, -1)) : m.action === 'log' ? room.fire.log(player.id, Date.now()) : 'far'
+  if (error) player.send({ t: 'fireError', reason: error })
+}
+
+/** A gesture with a thing in hand (a mug, a phone, a candle, music, …), shown to the others nearby */
+export function street(player: Player, m: Record<string, unknown>) {
+  if (!player.room || typeof m.act !== 'string' || m.act.length > 16) return
+  const { x, y, zone } = player.pos
+  relay(player, { t: 'street', act: m.act, value: num(m.value, 0), id: player.id, x, y, zone })
+}
+
+export function duet(player: Player, m: Record<string, unknown>) {
+  const duets = player.room?.duets
+  if (!duets) return
+  if (m.action === 'join') duets.join(player.id, player.name, m.id)
+  else if (m.action === 'hit') duets.hit(player.id, m.round, m.value)
+  else if (m.action === 'leave') duets.leave(player.id)
+}
+
+/** Out of the room, back to the game menu (an admin's kick, a ban) */
+export function kick(player: Player, code: 'kicked' | 'banned' | 'closed') {
+  leave(player)
+  player.send({ t: 'error', code })
+}
+
+export function teleport(player: Player, zone: string, x: number, y: number) {
+  const z = ZONES[zone]
+  if (!player.room || !z) return false
+  player.pos = { ...player.pos, zone, x: Math.min(z.w, Math.max(0, x)), y: Math.min(z.h, Math.max(0, y)), moving: false }
+  player.dirty = true
+  player.send({ t: 'moved', zone, x: player.pos.x, y: player.pos.y })
+  return true
+}
+
+setInterval(() => {
+  const now = Date.now()
+  for (const room of rooms.values()) room.fight.tick(now)
+}, 250).unref?.()
 
 // ---- 20 times a second: who moved, to everyone else in the room
 
