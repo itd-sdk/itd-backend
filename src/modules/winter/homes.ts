@@ -188,7 +188,7 @@ export function gramophone(player: Player, m: Record<string, unknown>) {
   const owner = homeOf(player)
   const home = owner ? homes.get(owner) : undefined
   if (!owner || !home) return
-  if (m.action === 'play' && typeof m.key === 'string' && home.layout.items.some((i) => i.k === m.key)) home.music = { key: m.key, at: Date.now() }
+  if (m.action === 'play' && typeof m.key === 'string' && itemName(m.key) === 'Патефон' && home.layout.items.some((i) => i.k === m.key)) home.music = { key: m.key, at: Date.now() }
   else if (m.action === 'stop') home.music = null
   else return
   tell(owner, recordView(owner, home, 'ready'))

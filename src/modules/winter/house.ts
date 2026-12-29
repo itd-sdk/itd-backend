@@ -5,25 +5,56 @@ import { users, winterHouses, winterPlayers } from '../../db/schema'
 /*
  * Houses on the lane behind the yard (parlour-*.js of the game). A player moves into one of three models, arranges
  * the furniture on a 17x11 grid and may open the door to guests. The layout rules are the client's (rules-*.js):
- * the server checks a layout the same way before saving it. The shop, ball exchange and the glassworks that fill a
- * house with more things are not part of openitd, so a house holds its six starting pieces.
+ * the server checks a layout the same way before saving it. In openitd there are no lights to pay with: the house,
+ * everything in the shop and the small things of the fair are free (the build takes the prices out of the game).
  */
 
-export const HOUSE_PRICE = 60
 const MODELS = 3
-// what a player has to spend before moving in
-const START_WALLET = HOUSE_PRICE
 
 type Item = { k: string; x: number; y: number; r: number; top?: boolean }
 export type Layout = { wall: number; floor: number; items: Item[] }
 
+// ---- the catalogue: 17 kinds of furniture in 4 sets, and 18 small things
 const NAMES: Record<string, string> = { fir: 'Ёлка', table: 'Стол', seat: 'Табурет', lamp: 'Лампа', mat: 'Ковёр', fire: 'Печь' }
+const KINDS = ['Лампа', 'Обои', 'Пол', 'Ковёр', 'Кресла', 'Полка', 'Диван', 'Камин', 'Подушка', 'Фикус', 'Часы', 'Снежный шар', 'Сундук', 'Комод', 'Лошадка', 'Патефон', 'Стол']
+const SETS = 4
+const PRODUCTS = KINDS.length * SETS
+const SMALL = ['Кружка', 'Пряник', 'Поезд', 'Ваза', 'Свеча', 'Вешалка', 'Самовар', 'Фонарь', 'Гирлянда', 'Городок', 'Соляная лампа', 'Тапочки', 'Снегирь', 'Звёзды', 'Вымпел', 'Узор на ковёр', 'Открытка', 'Телевизор']
+// the kind of a product: ids below 64 go by rows of 8 per set, the tables come last
+const kindOf = (id: number) => (id < 64 ? Math.floor(id / 32) * 8 + (id % 8) : Math.floor(id / SETS))
+const WALLPAPER = 1
+const FLOOR = 2
+const ARMCHAIRS = 4
+
 const LIGHTS = new Set(['Лампа', 'Свеча', 'Печь', 'Камин', 'Фонарь'])
-const ON_TOP = new Set(['Лампа'])
+const ON_TOP = new Set(['Кружка', 'Поезд', 'Лампа', 'Пряник', 'Ваза', 'Свеча', 'Самовар', 'Фонарь', 'Городок', 'Соляная лампа', 'Открытка', 'Телевизор', 'Снежный шар', 'Патефон'])
+const ON_WALL = new Set(['Часы', 'Гирлянда', 'Вымпел', 'Звёзды'])
 // furniture that switches between two states, and seats someone can take
 export const TOGGLES = new Set(['Лампа', 'Соляная лампа', 'Свеча', 'Фонарь', 'Гирлянда', 'Городок', 'Звёзды', 'Телевизор', 'Вешалка'])
 export const SEATS = new Set(['Табурет', 'Кресла', 'Диван'])
-export const itemName = (k: string) => NAMES[k]
+
+export function itemName(k: string): string | undefined {
+  if (/^p\d+(:2)?$/.test(k)) {
+    const id = Number(k.slice(1).split(':')[0])
+    return id < PRODUCTS ? KINDS[kindOf(id)] : undefined
+  }
+  if (/^s:\d+$/.test(k)) return SMALL[Number(k.slice(2))]
+  return NAMES[k]
+}
+
+// everything small is given at once: in the game it came from the fair
+const PRIZES = SMALL.map((_, i) => i)
+
+/** The keys of the things a house may hold (rules Oe) */
+function ownedKeys(stock: number[], prizes: number[]) {
+  const keys = STARTING.map(([k]) => k)
+  for (const id of stock) {
+    const kind = kindOf(id)
+    if (kind !== WALLPAPER && kind !== FLOOR) keys.push('p' + id, ...(kind === ARMCHAIRS ? ['p' + id + ':2'] : []))
+  }
+  for (const n of prizes) keys.push('s:' + n)
+  return keys
+}
 
 const STARTING: [string, number, number][] = [
   ['fir', 8, 3],
@@ -71,7 +102,13 @@ const inside = ({ x, y }: { x: number; y: number }) => x >= 1 && x <= 15 && y >=
 const around = (c: number) => [c - 17, c + 1, c + 17, c - 1].filter((n) => inside(at(n)))
 const DOOR = 161
 
-const kind = (item: Item) => (item.top ? 'tray' : itemName(item.k) === 'Ковёр' ? 'rug' : 'base')
+function kind(item: Item) {
+  if (item.top) return 'tray'
+  const name = itemName(item.k)!
+  if (name === 'Ковёр' || name === 'Узор на ковёр') return 'rug'
+  if (name === 'Полка') return item.y === 2 ? 'wall' : 'base'
+  return ON_WALL.has(name) ? 'wall' : 'base'
+}
 const isSurface = (item: Item) => !item.top && (item.k === 'seat' || itemName(item.k) === 'Стол' || itemName(item.k) === 'Комод')
 
 function footprint({ x, y, k, r }: Item) {
@@ -97,10 +134,12 @@ function reachable(blocked: Set<number>) {
 }
 
 /** Why the client would refuse this layout (its own words), or '' when it is fine */
-export function checkLayout(layout: unknown): string {
-  const owned = new Set(STARTING.map(([k]) => k))
+export function checkLayout(layout: unknown, stock: number[] = [], prizes: number[] = PRIZES): string {
+  const owned = new Set(ownedKeys(stock, prizes))
   const l = layout as Layout
-  if (!l || typeof l !== 'object' || !Array.isArray(l.items) || ![-1, -2, 0].includes(l.wall) || ![-1, 0].includes(l.floor)) {
+  const walls = [-1, -2, 0, ...stock.filter((id) => kindOf(id) === WALLPAPER)]
+  const floors = [-1, 0, ...stock.filter((id) => kindOf(id) === FLOOR)]
+  if (!l || typeof l !== 'object' || !Array.isArray(l.items) || !walls.includes(l.wall) || !floors.includes(l.floor)) {
     return 'Эта отделка пока недоступна'
   }
   if (l.items.length > 32) return 'В доме уже 32 предмета. Убери что-нибудь в кладовку'
@@ -118,6 +157,7 @@ export function checkLayout(layout: unknown): string {
     }
     if (item.top) tops.push(item)
     if (isSurface(item)) surfaces.add(cell(item))
+    if (itemName(item.k) === 'Часы' && item.y !== 2) return 'Часы можно повесить только на стену'
     const type = kind(item)
     for (const spot of footprint(item)) {
       if (!inside(spot)) return 'Подвинь чуть дальше от стены'
@@ -188,9 +228,9 @@ async function ownView(me: Me) {
     name: who?.name ?? '',
     look: who?.look ?? null,
     code: row?.code ?? null,
-    wallet: row ? 0 : START_WALLET,
-    stock: [],
-    prizes: [],
+    wallet: 0,
+    stock: row?.stock ?? [],
+    prizes: PRIZES,
     wishes: [],
     balls: [],
     history: [],
@@ -230,18 +270,27 @@ export async function houseRequest(me: Me, body: Record<string, unknown>): Promi
       changed(me.id)
       return { kind: 'moveIn', model }
     }
-    case 'layout': {
+    case 'layout':
+    case 'buy': {
       const row = await houseOf(me.id)
       if (!row) throw new HouseError('Сначала купи дом')
       if (body.revision !== row.revision) throw new HouseError('Дом изменился. Открой его заново')
-      const problem = checkLayout(body.layout)
+      // the shop gives a thing away together with the layout it was tried in
+      const item = body.item
+      let stock = row.stock
+      if (body.kind === 'buy') {
+        if (typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item >= PRODUCTS) throw new HouseError('Такой вещи нет в лавке')
+        if (stock.includes(item)) throw new HouseError('Это уже есть в кладовке')
+        stock = [...stock, item]
+      }
+      const problem = checkLayout(body.layout, stock)
       if (problem) throw new HouseError(problem)
       await db
         .update(winterHouses)
-        .set({ layout: clean(body.layout as Layout), revision: row.revision + 1, updatedAt: new Date() })
+        .set({ layout: clean(body.layout as Layout), stock, revision: row.revision + 1, updatedAt: new Date() })
         .where(and(eq(winterHouses.userId, me.id), eq(winterHouses.revision, row.revision)))
       changed(me.id)
-      return { kind: 'layout', revision: row.revision + 1 }
+      return { kind: body.kind, revision: row.revision + 1, ...(body.kind === 'buy' && { item }) }
     }
     case 'privacy': {
       const row = await houseOf(me.id)

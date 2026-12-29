@@ -1,0 +1,1 @@
+ALTER TABLE "winter_houses" ADD COLUMN "stock" jsonb DEFAULT '[]'::jsonb NOT NULL;

@@ -795,6 +795,8 @@ export const winterHouses = pgTable(
     // the link that lets someone in: /newyear?home=<code>
     code: text('code').notNull(),
     decor: jsonb('decor').$type<Record<string, number>>().notNull().default({}),
+    // furniture taken from the shop (product ids of the catalogue)
+    stock: jsonb('stock').$type<number[]>().notNull().default([]),
     createdAt: createdAt(),
     updatedAt: ts('updated_at').notNull().defaultNow()
   },

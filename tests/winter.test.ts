@@ -56,10 +56,26 @@ describe('winter: houses', () => {
     expect(checkLayout({ ...l, items: l.items.map((i) => (i.k === 'lamp' ? { ...i, x: seat.x, y: seat.y, top: true } : i)) })).toBe('')
   })
 
+  test('things from the shop and the fair follow the same rules', () => {
+    const l = startingLayout(0)
+    const add = (...items: { k: string; x: number; y: number; r: number; top?: boolean }[]) => ({ ...l, items: [...l.items, ...items] })
+    // p40 is a cushion, p4 a pair of armchairs, p10 a clock, p1 a wallpaper
+    expect(checkLayout(add({ k: 'p40', x: 5, y: 5, r: 0 }), [40])).toBe('')
+    expect(checkLayout(add({ k: 'p4', x: 10, y: 4, r: 0 }, { k: 'p4:2', x: 11, y: 4, r: 0 }), [4])).toBe('')
+    expect(checkLayout(add({ k: 'p42', x: 10, y: 5, r: 0 }), [42])).toBe('Часы можно повесить только на стену')
+    expect(checkLayout(add({ k: 'p42', x: 10, y: 2, r: 0 }), [42])).toBe('')
+    expect(checkLayout({ ...l, wall: 1 })).toBe('Эта отделка пока недоступна')
+    expect(checkLayout({ ...l, wall: 1 }, [1])).toBe('')
+    // the small things are everyone's: a mug on the stool
+    const seat = l.items.find((i) => i.k === 'seat')!
+    expect(checkLayout(add({ k: 's:0', x: seat.x, y: seat.y, r: 0, top: true }))).toBe('')
+    expect(checkLayout(add({ k: 's:99', x: 5, y: 5, r: 0 }))).toBe('Этого предмета нет в кладовке')
+  })
+
   test('moving in, arranging, opening the door, the tree card and badges', async () => {
     const [ann, ben] = [await createUser(), await createUser()]
     const house = (user: TestUser, body: Record<string, unknown>) => root('POST', '/newyear/api/house', user, body).then((r) => r.body)
-    expect(await house(ann, { kind: 'view' })).toMatchObject({ own: true, owner: ann.id, model: null, layout: null, wallet: 60 })
+    expect(await house(ann, { kind: 'view' })).toMatchObject({ own: true, owner: ann.id, model: null, layout: null, wallet: 0, stock: [] })
     expect((await house(ann, { kind: 'trail' })).model).toBeNull()
     expect((await house(ben, { kind: 'view', owner: ann.id })).error).toMatch(/закрыт/)
     expect((await house(ann, { kind: 'moveIn', id: crypto.randomUUID(), model: 7, price: 60 })).error).toBe('Такого дома нет')
@@ -76,9 +92,18 @@ describe('winter: houses', () => {
     const broken = { ...moved, items: moved.items.filter((i: any) => i.k !== 'table') }
     expect((await house(ann, { kind: 'layout', id: crypto.randomUUID(), layout: broken, revision: 1 })).error).toBe('Ёлка и стол должны остаться в доме')
 
+    // the shop gives things away for nothing
+    const cushion = { ...moved, items: [...moved.items, { k: 'p40', x: 9, y: 7, r: 0 }] }
+    expect((await house(ann, { kind: 'layout', id: crypto.randomUUID(), layout: cushion, revision: 1 })).error).toBe('Этого предмета нет в кладовке')
+    expect(await house(ann, { kind: 'buy', id: crypto.randomUUID(), item: 40, price: 0, layout: cushion, revision: 1, surfaces: true })).toMatchObject({ revision: 2 })
+    expect(await house(ann, { kind: 'view' })).toMatchObject({ stock: [40], wallet: 0, revision: 2, layout: { items: expect.arrayContaining([{ k: 'p40', x: 9, y: 7, r: 0 }]) } })
+    expect((await house(ann, { kind: 'buy', id: crypto.randomUUID(), item: 40, layout: cushion, revision: 2 })).error).toBe('Это уже есть в кладовке')
+    expect((await house(ann, { kind: 'buy', id: crypto.randomUUID(), item: 68, layout: cushion, revision: 2 })).error).toBe('Такой вещи нет в лавке')
+    expect(await house(ann, { kind: 'layout', id: crypto.randomUUID(), layout: moved, revision: 2 })).toMatchObject({ revision: 3 })
+
     expect((await house(ben, { kind: 'view', owner: ann.id })).error).toMatch(/закрыт/)
     expect(await house(ben, { kind: 'view', code: mine.code })).toMatchObject({ own: false, owner: ann.id, model: 1 })
-    await house(ann, { kind: 'privacy', id: crypto.randomUUID(), visible: true, guests: true, revision: 1 })
+    await house(ann, { kind: 'privacy', id: crypto.randomUUID(), visible: true, guests: true, revision: 3 })
     expect(await house(ben, { kind: 'view', owner: ann.id })).toMatchObject({ own: false, guests: true, layout: { items: expect.any(Array) } })
     expect(await house(ben, { kind: 'card', owner: ann.id })).toMatchObject({ owner: ann.id, tree: [], visible: true })
     expect((await house(ben, { kind: 'card', owner: ben.id })).error).toBeDefined()

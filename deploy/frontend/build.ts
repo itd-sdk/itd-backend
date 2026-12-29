@@ -21,7 +21,9 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:z
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { applyPatches, missingPatches, openitdPatches } from './patches'
+import { applyPatches, missingPatches, openitdPatches, type PatchCounts } from './patches'
+import { winterPatches } from './patches-winter'
+import { patchModulePacks } from './winter-packs'
 
 const { values: args } = parseArgs({
   options: {
@@ -616,6 +618,18 @@ const WINTER_SOURCE = args.source ? resolve(args.source, 'events/newyear/play') 
 if (WINTER_SOURCE && (await exists(join(WINTER_SOURCE, 'client.html')))) {
   const target = join(OUT, 'newyear/play')
   await cp(WINTER_SOURCE, target, { recursive: true })
+  // no lights in openitd: the game is patched to make the house and the shop free, in assets/ and in the packs
+  const winterCounts: PatchCounts = {}
+  const winterList = winterPatches()
+  const gameAssets = join(target, 'assets')
+  for (const file of (await readdir(gameAssets)).filter((f) => f.endsWith('.js'))) {
+    const code = await readFile(join(gameAssets, file), 'utf8')
+    const patched = applyPatches(code, winterList, winterCounts)
+    if (patched !== code) await writeFile(join(gameAssets, file), patched)
+  }
+  const patchedPacks = await patchModulePacks(target, winterList, winterCounts)
+  const winterMissing = missingPatches(winterList, winterCounts)
+  if (winterMissing.length) warn(`the winter game: these patches did not apply, prices may show up in the game: ${winterMissing.join('; ')}`)
   let local = 0
   let absent = 0
   for (const name of (await readdir(target)).filter((n) => /^sources-[a-f0-9]{20}\.json$/.test(n))) {
@@ -638,7 +652,7 @@ if (WINTER_SOURCE && (await exists(join(WINTER_SOURCE, 'client.html')))) {
   }
   if (absent) warn(`the winter game: ${absent} packs are not in itd-frontend (events/newyear/play/content): the game loads them from the CDN of итд.com (the menu, town and world parts are needed to start) — re-run itd-frontend/main.py`)
   winterGame = true
-  console.log(`winter game: ${local} packs served locally`)
+  console.log(`winter game: ${local} packs served locally, ${patchedPacks} patched`)
 }
 
 // ---------------------------------------------------------------- 7. report
