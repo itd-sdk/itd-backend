@@ -32,7 +32,8 @@ OUTBOX = f'{PREFIX}tg:outbox'
 LEGACY_PHONE_KEYS = (f'{PREFIX}tg:phones', f'{PREFIX}tg:chatphones')
 
 log = logging.getLogger('openitd-bot')
-redis = Redis.from_url(REDIS_URL, decode_responses=True)
+# redis-py 8 gives up reading after 5 s by default: longer than the BLPOP wait below, or every wait would time out
+redis = Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=30, health_check_interval=30)
 dp = Dispatcher()
 
 # removes the «Поделиться номером» button left from when the bot linked phone numbers
@@ -91,40 +92,46 @@ async def deliver(bot: Bot) -> None:
     """Sends the codes queued by the backend."""
     while True:
         try:
-            item = await redis.blpop([OUTBOX], timeout=5)
+            await deliver_one(bot)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            log.exception('redis is unavailable')
+            # the loop must outlive any failure, or codes stop coming until a restart
+            log.exception('cannot deliver: redis or telegram is unavailable')
             await asyncio.sleep(3)
-            continue
-        if not item:
-            continue
-        raw = item[1]
-        try:
-            payload = json.loads(raw)
-            chat_id, text = int(payload['chatId']), str(payload['text'])
-        except (ValueError, KeyError, TypeError):
-            log.error('malformed outbox item: %r', raw)
-            continue
-        if payload.get('expiresAt', 0) < time.time() * 1000:
-            log.info('skipping an expired message for %s', chat_id)
-            continue
-        try:
-            await bot.send_message(chat_id, text)
-        except TelegramRetryAfter as error:
-            await asyncio.sleep(error.retry_after)
-            await redis.lpush(OUTBOX, raw)
-        except TelegramNetworkError:
-            log.warning('telegram is unreachable, retrying')
-            await asyncio.sleep(3)
-            await redis.lpush(OUTBOX, raw)
-        except TelegramForbiddenError:
-            # the user blocked the bot: forget the chat until they press /start again
-            log.info('chat %s blocked the bot', chat_id)
-            username = await redis.hget(USERNAMES, str(chat_id))
-            if username and await redis.hget(CHATS, username) == str(chat_id):
-                await redis.hdel(CHATS, username)
-        except TelegramBadRequest as error:
-            log.error('cannot send to %s: %s', chat_id, error)
+
+
+async def deliver_one(bot: Bot) -> None:
+    item = await redis.blpop([OUTBOX], timeout=5)
+    if not item:
+        return
+    raw = item[1]
+    try:
+        payload = json.loads(raw)
+        chat_id, text = int(payload['chatId']), str(payload['text'])
+    except (ValueError, KeyError, TypeError):
+        log.error('malformed outbox item: %r', raw)
+        return
+    if payload.get('expiresAt', 0) < time.time() * 1000:
+        log.info('skipping an expired message for %s', chat_id)
+        return
+    try:
+        await bot.send_message(chat_id, text)
+    except TelegramRetryAfter as error:
+        await asyncio.sleep(error.retry_after)
+        await redis.lpush(OUTBOX, raw)
+    except TelegramNetworkError:
+        log.warning('telegram is unreachable, retrying')
+        await asyncio.sleep(3)
+        await redis.lpush(OUTBOX, raw)
+    except TelegramForbiddenError:
+        # the user blocked the bot: forget the chat until they press /start again
+        log.info('chat %s blocked the bot', chat_id)
+        username = await redis.hget(USERNAMES, str(chat_id))
+        if username and await redis.hget(CHATS, username) == str(chat_id):
+            await redis.hdel(CHATS, username)
+    except TelegramBadRequest as error:
+        log.error('cannot send to %s: %s', chat_id, error)
 
 
 async def main() -> None:
