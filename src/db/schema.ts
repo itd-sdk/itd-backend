@@ -15,6 +15,7 @@ import {
   uuid
 } from 'drizzle-orm/pg-core'
 import { v7 as uuidv7 } from 'uuid'
+import { newMessageId } from '../lib/message-id'
 
 // Millisecond precision keeps JS Date <-> Postgres round-trips exact (keyset cursors rely on it)
 const ts = (name: string) => timestamp(name, { withTimezone: true, precision: 3, mode: 'date' })
@@ -630,8 +631,8 @@ export const chatMembers = pgTable(
 export const chatMessages = pgTable(
   'chat_messages',
   {
-    // UUIDv7: the client orders messages by id
-    id: id(),
+    // ordered like a timeuuid: the client sorts messages by id (src/lib/message-id.ts)
+    id: uuid('id').primaryKey().$defaultFn(newMessageId),
     chatId: uuid('chat_id')
       .notNull()
       .references(() => chats.id, { onDelete: 'cascade' }),

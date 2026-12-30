@@ -1,10 +1,10 @@
 import { and, arrayOverlaps, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { Elysia, t } from 'elysia'
-import { v7 as uuidv7 } from 'uuid'
 import { config } from '../../config'
 import { db } from '../../db/client'
 import { chatHiddenMessages, chatMembers, chatMessages, chatReactions, chats, type ChatEntity } from '../../db/schema'
 import { badRequest, conflict, forbidden } from '../../lib/errors'
+import { newMessageId } from '../../lib/message-id'
 import { authPlugin, type Me } from '../../plugins/auth'
 import { currentSeq, emit, eventsSince, pushLive, type Delivery } from '../../services/messenger-events'
 import { enforceActionLimit } from '../../services/rate-limit'
@@ -110,7 +110,7 @@ async function sendMessage(me: Me, chat: { id: string }, member: MemberRow, othe
     const inserted = await tx
       .insert(chatMessages)
       .values({
-        id: uuidv7(),
+        id: newMessageId(),
         chatId: chat.id,
         senderId: me.id,
         clientMessageId: body.client_message_id ?? null,
@@ -534,7 +534,7 @@ const api = new Elysia({ prefix: '/v1/messenger', tags: ['Messenger'] })
         const [row] = await db
           .insert(chatMessages)
           .values({
-            id: uuidv7(),
+            id: newMessageId(),
             chatId: target.id,
             senderId: me.id,
             clientMessageId: clientId ?? null,
