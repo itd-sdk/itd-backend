@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { radiusAt, Snowfight } from '../src/modules/winter/fight'
 import { addProgress, newProgress } from '../src/modules/winter/progress'
 import { checkLayout, startingLayout } from '../src/modules/winter/house'
@@ -209,13 +209,27 @@ describe('winter: the game socket', () => {
     await waitFor(() => seeds() === 3)
     seed = a.last('gameSeed').seed
     const best = replayScore('kurant', seed, bestKurantLog(seed))!
+    // a kurant game lasts 2628 ticks (43.8 s): a result sent right after the start is refused
     a.send({ t: 'gameSubmit', game: 'kurant', seed, inputs: bestKurantLog(seed), score: best })
-    await waitFor(() => a.last('gameResult')?.best === best)
+    await waitFor(() => a.last('gameError')?.code === 'too-fast')
     a.send({ t: 'gameStart', game: 'snowballs' })
     await waitFor(() => a.last('gameError')?.code === 'unknown-game')
+    a.send({ t: 'gameStart', game: 'kurant' })
+    await waitFor(() => seeds() === 4)
+    seed = a.last('gameSeed').seed
+    const top = replayScore('kurant', seed, bestKurantLog(seed))!
+    // the clock jumps forward last: the socket's rate limit remembers it
+    setSystemTime(new Date(Date.now() + 40_000))
+    try {
+      a.send({ t: 'gameSubmit', game: 'kurant', seed, inputs: bestKurantLog(seed), score: top })
+      await waitFor(() => !!a.last('gameResult'))
+    } finally {
+      setSystemTime()
+    }
+    expect(a.last('gameResult')).toMatchObject({ score: top, best: top, rank: 1 })
     b.send({ t: 'gameTop', game: 'kurant' })
     await waitFor(() => !!b.last('gameBoard'))
-    expect(b.last('gameBoard').top[0]).toMatchObject({ rank: 1, id: alice.id, score: best })
+    expect(b.last('gameBoard').top[0]).toMatchObject({ rank: 1, id: alice.id, score: top })
 
     b.send({ t: 'leave' })
     await waitFor(() => !!a.last('left'))

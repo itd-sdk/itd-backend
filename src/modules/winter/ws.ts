@@ -9,7 +9,7 @@ import { eventView, isBanned, isMuted, isOff, loadState, rememberSpeech, reportS
 import { addProgress, readProgress, type Progress } from './progress'
 import { furniture, gramophone, knock, loadHouse } from './homes'
 import { fishing } from './scenes'
-import { boardScore, replayScore, SCORED_GAMES } from './games'
+import { boardScore, minGameMs, replayGame, SCORED_GAMES } from './games'
 import {
   askFire,
   askTrain,
@@ -41,7 +41,8 @@ type Session = {
   player: Player | null
   staff: boolean
   progress: Progress | null
-  seeds: Map<string, number>
+  // the seed of each game the player started, and when
+  seeds: Map<string, { seed: number; at: number }>
   budget: number
   budgetAt: number
   closed: boolean
@@ -285,19 +286,22 @@ async function handle(session: Session, m: Record<string, unknown>) {
       const game = str(m.game, 32)
       if (!game || !SCORED_GAMES.includes(game)) return send({ t: 'gameError', game, code: 'unknown-game' })
       const seed = crypto.getRandomValues(new Uint32Array(1))[0]!
-      session.seeds.set(game, seed)
+      session.seeds.set(game, { seed, at: Date.now() })
       return send({ t: 'gameSeed', game, seed })
     }
     case 'gameSubmit': {
       const game = str(m.game, 32)
       if (!game) return
       // bad-seed makes a client that re-sends after a reconnect fall back to the board
-      if (session.seeds.get(game) !== m.seed) return send({ t: 'gameError', game, code: 'bad-seed' })
+      const started = session.seeds.get(game)
+      if (!started || started.seed !== m.seed) return send({ t: 'gameError', game, code: 'bad-seed' })
       session.seeds.delete(game)
-      const replayed = typeof m.inputs === 'string' ? replayScore(game, m.seed as number, m.inputs) : null
-      if (replayed === null) return send({ t: 'gameError', game, code: 'bad-log' })
-      if (replayed !== m.score) return send({ t: 'gameError', game, code: 'bad-score' })
-      const score = boardScore(game, replayed)
+      const replay = typeof m.inputs === 'string' ? replayGame(game, started.seed, m.inputs) : null
+      if (!replay) return send({ t: 'gameError', game, code: 'bad-log' })
+      if (replay.score !== m.score) return send({ t: 'gameError', game, code: 'bad-score' })
+      // a game cannot end sooner than its ticks take to play
+      if (Date.now() - started.at < minGameMs(game, replay.ticks)) return send({ t: 'gameError', game, code: 'too-fast' })
+      const score = boardScore(game, replay.score)
       await db
         .insert(winterScores)
         .values({ userId: player.userId, game, score })

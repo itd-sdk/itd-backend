@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import golden from './fixtures/winter-games.json'
-import { boardScore, replayScore } from '../src/modules/winter/games'
+import { boardScore, minGameMs, replayGame, replayScore } from '../src/modules/winter/games'
 import { hy, Sy, yy } from '../src/modules/winter/games/vendor/town'
 import { bestKurantLog } from './helpers'
 
@@ -65,5 +65,10 @@ describe('winter mini-game replays', () => {
     expect(score).toBeGreaterThan(9999)
     expect(boardScore('mandarins', score)).toBe(9999)
     expect(boardScore('kurant', 19_640)).toBe(19_640)
+  })
+  test('how long a game takes at the least', () => {
+    expect(replayGame('kurant', 1, bestKurantLog(1))).toEqual({ score: 19_540, ticks: 2628 })
+    expect(minGameMs('kurant', 2628)).toBeCloseTo(43_800 * 0.9)
+    expect(minGameMs('mandarins', 300)).toBeCloseTo(10_000 * 0.9) // 30 ticks a second
   })
 })

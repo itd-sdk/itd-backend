@@ -44,7 +44,9 @@ function parseLog(log: string, keys: Record<string, number>): Event[] | null {
   return events
 }
 
-function replayTicks(def: Def, seed: number, log: string): number | null {
+type Replay = { score: number; ticks: number }
+
+function replayTicks(def: Def, seed: number, log: string): Replay | null {
   if (log.length > def.maxLog) return null
   const events = parseLog(log, def.keys)
   if (!events || (events.at(-1)?.tick ?? 0) > def.maxTicks) return null
@@ -58,14 +60,14 @@ function replayTicks(def: Def, seed: number, log: string): number | null {
     const event = events[next]?.tick === tick ? events[next++]! : null
     def.step(state, event, rand)
   }
-  return next < events.length ? null : def.score(state)
+  return next < events.length ? null : { score: def.score(state), ticks: tick }
 }
 
 // mandarins has no limits of its own: a game can go on while the player keeps catching
 const MANDARINS_MAX_LOG = 40_000
 export const MANDARINS_MAX_TICKS = 60 * 60 * 60
 
-function replayMandarins(seed: number, log: string): number | null {
+function replayMandarins(seed: number, log: string): Replay | null {
   if (log.length > MANDARINS_MAX_LOG) return null
   const moves = new Map<number, number>()
   const part = /(\d{1,6})([a-z])/y
@@ -86,7 +88,7 @@ function replayMandarins(seed: number, log: string): number | null {
     if (state.tick >= MANDARINS_MAX_TICKS) return null
     yy(state, moves.get(state.tick + 1) ?? null)
   }
-  return state.tick < last ? null : state.score
+  return state.tick < last ? null : { score: state.score, ticks: state.tick }
 }
 
 // the mandarins scoreboard shows four digits and the boards keep no more, though the game goes on
@@ -95,11 +97,18 @@ const SCORE_CAP: Record<string, number> = { mandarins: 9999 }
 /** What a verified score is stored as */
 export const boardScore = (game: string, score: number) => Math.min(score, SCORE_CAP[game] ?? Infinity)
 
-/** The score a log earns, or null if the client's game could not have produced it */
-export function replayScore(game: string, seed: number, log: string): number | null {
+/** The score a log earns and how long the game lasted, or null if the client's game could not have produced it */
+export function replayGame(game: string, seed: number, log: string): Replay | null {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return null
   if (game === 'mandarins') return replayMandarins(seed, log)
   const def = DEFS[game]
   return def ? replayTicks(def, seed, log) : null
 }
 
+export const replayScore = (game: string, seed: number, log: string) => replayGame(game, seed, log)?.score ?? null
+
+// the games step 60 times a second (mandarins 30) and never run ahead of the clock
+const TICKS_PER_SECOND: Record<string, number> = { mandarins: 30 }
+
+/** The shortest real time a game can take, with a margin for clocks that run a little fast */
+export const minGameMs = (game: string, ticks: number) => ((ticks * 1000) / (TICKS_PER_SECOND[game] ?? 60)) * 0.9
