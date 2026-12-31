@@ -6,7 +6,8 @@ import { Bonfire, duetMark, Duets, fishing, Train } from '../src/modules/winter/
 import { eq } from 'drizzle-orm'
 import { db } from '../src/db/client'
 import { accounts } from '../src/db/schema'
-import { api, app, createUser, resetState, type TestUser } from './helpers'
+import { replayScore } from '../src/modules/winter/games'
+import { api, app, bestKurantLog, createUser, resetState, type TestUser } from './helpers'
 
 beforeAll(resetState)
 
@@ -190,17 +191,31 @@ describe('winter: the game socket', () => {
     b.send({ t: 'presence', itdIds: [alice.id, bob.id, '00000000-0000-0000-0000-000000000000'] })
     await waitFor(() => b.last('presence')?.online.length === 2)
 
-    a.send({ t: 'gameStart', game: 'sled' })
-    await waitFor(() => !!a.last('gameSeed'))
-    a.send({ t: 'gameSubmit', game: 'sled', seed: a.last('gameSeed').seed + 1, inputs: [], score: 10 })
-    await waitFor(() => a.last('gameError')?.code === 'invalid')
-    a.send({ t: 'gameStart', game: 'sled' })
-    await waitFor(() => a.frames.filter((f) => f.t === 'gameSeed').length === 2)
-    a.send({ t: 'gameSubmit', game: 'sled', seed: a.last('gameSeed').seed, inputs: [], score: 42 })
-    await waitFor(() => a.last('gameResult')?.best === 42)
-    b.send({ t: 'gameTop', game: 'sled' })
+    // the server replays the log: the seed has to be the one it gave, the score the one the log earns
+    const seeds = () => a.frames.filter((f) => f.t === 'gameSeed').length
+    a.send({ t: 'gameStart', game: 'kurant' })
+    await waitFor(() => seeds() === 1)
+    let seed = a.last('gameSeed').seed
+    a.send({ t: 'gameSubmit', game: 'kurant', seed: seed + 1, inputs: bestKurantLog(seed + 1), score: 10 })
+    await waitFor(() => a.last('gameError')?.code === 'bad-seed')
+    a.send({ t: 'gameSubmit', game: 'kurant', seed, inputs: bestKurantLog(seed), score: 99_999 })
+    await waitFor(() => a.last('gameError')?.code === 'bad-score')
+    a.send({ t: 'gameStart', game: 'kurant' })
+    await waitFor(() => seeds() === 2)
+    seed = a.last('gameSeed').seed
+    a.send({ t: 'gameSubmit', game: 'kurant', seed, inputs: `${bestKurantLog(seed)},20d`, score: 19_540 })
+    await waitFor(() => a.last('gameError')?.code === 'bad-log')
+    a.send({ t: 'gameStart', game: 'kurant' })
+    await waitFor(() => seeds() === 3)
+    seed = a.last('gameSeed').seed
+    const best = replayScore('kurant', seed, bestKurantLog(seed))!
+    a.send({ t: 'gameSubmit', game: 'kurant', seed, inputs: bestKurantLog(seed), score: best })
+    await waitFor(() => a.last('gameResult')?.best === best)
+    a.send({ t: 'gameStart', game: 'snowballs' })
+    await waitFor(() => a.last('gameError')?.code === 'unknown-game')
+    b.send({ t: 'gameTop', game: 'kurant' })
     await waitFor(() => !!b.last('gameBoard'))
-    expect(b.last('gameBoard').top[0]).toMatchObject({ rank: 1, id: alice.id, score: 42 })
+    expect(b.last('gameBoard').top[0]).toMatchObject({ rank: 1, id: alice.id, score: best })
 
     b.send({ t: 'leave' })
     await waitFor(() => !!a.last('left'))

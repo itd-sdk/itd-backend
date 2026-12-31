@@ -9,6 +9,7 @@ import { eventView, isBanned, isMuted, isOff, loadState, rememberSpeech, reportS
 import { addProgress, readProgress, type Progress } from './progress'
 import { furniture, gramophone, knock, loadHouse } from './homes'
 import { fishing } from './scenes'
+import { replayScore, SCORED_GAMES } from './games'
 import {
   askFire,
   askTrain,
@@ -282,18 +283,20 @@ async function handle(session: Session, m: Record<string, unknown>) {
     }
     case 'gameStart': {
       const game = str(m.game, 32)
-      if (!game) return
+      if (!game || !SCORED_GAMES.includes(game)) return send({ t: 'gameError', game, code: 'unknown-game' })
       const seed = crypto.getRandomValues(new Uint32Array(1))[0]!
       session.seeds.set(game, seed)
       return send({ t: 'gameSeed', game, seed })
     }
     case 'gameSubmit': {
       const game = str(m.game, 32)
-      const score = m.score
-      if (!game || session.seeds.get(game) !== m.seed || typeof score !== 'number' || !Number.isSafeInteger(score)) {
-        return send({ t: 'gameError', game, code: 'invalid' })
-      }
+      if (!game) return
+      // bad-seed makes a client that re-sends after a reconnect fall back to the board
+      if (session.seeds.get(game) !== m.seed) return send({ t: 'gameError', game, code: 'bad-seed' })
       session.seeds.delete(game)
+      const score = typeof m.inputs === 'string' ? replayScore(game, m.seed as number, m.inputs) : null
+      if (score === null) return send({ t: 'gameError', game, code: 'bad-log' })
+      if (score !== m.score) return send({ t: 'gameError', game, code: 'bad-score' })
       await db
         .insert(winterScores)
         .values({ userId: player.userId, game, score })

@@ -4,6 +4,8 @@ import { config } from '../src/config'
 import { db } from '../src/db/client'
 import { seedReferenceData } from '../src/db/seed'
 import { redis, rk } from '../src/redis'
+import { r as mulberry32 } from '../src/modules/winter/games/vendor/boards'
+import { u1 } from '../src/modules/winter/games/vendor/town'
 
 export const app = createApp()
 
@@ -100,4 +102,24 @@ export function uploadForm(bytes: Uint8Array, name: string, type = 'application/
   const form = new FormData()
   form.append('file', new File([bytes], name, { type }))
   return form
+}
+
+/** The best kurant log: every note pressed on its tick, the wish held to its end */
+export function bestKurantLog(seed: number) {
+  const notes: { kind: string; at: number; end: number }[] = u1.create(seed, mulberry32(seed)).notes
+  const events = new Map<number, string>()
+  for (const n of notes) events.set(n.at, 'd')
+  for (const n of notes) {
+    const up = n.kind === 'burn' ? n.end : n.at + 1
+    if (!events.has(up)) events.set(up, 'u')
+  }
+  let last = 0
+  return [...events.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([tick, key]) => {
+      const part = `${tick - last}${key}`
+      last = tick
+      return part
+    })
+    .join(',')
 }
