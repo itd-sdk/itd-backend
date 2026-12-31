@@ -9,7 +9,7 @@ import { eventView, isBanned, isMuted, isOff, loadState, rememberSpeech, reportS
 import { addProgress, readProgress, type Progress } from './progress'
 import { furniture, gramophone, knock, loadHouse } from './homes'
 import { fishing } from './scenes'
-import { replayScore, SCORED_GAMES } from './games'
+import { boardScore, replayScore, SCORED_GAMES } from './games'
 import {
   askFire,
   askTrain,
@@ -294,9 +294,10 @@ async function handle(session: Session, m: Record<string, unknown>) {
       // bad-seed makes a client that re-sends after a reconnect fall back to the board
       if (session.seeds.get(game) !== m.seed) return send({ t: 'gameError', game, code: 'bad-seed' })
       session.seeds.delete(game)
-      const score = typeof m.inputs === 'string' ? replayScore(game, m.seed as number, m.inputs) : null
-      if (score === null) return send({ t: 'gameError', game, code: 'bad-log' })
-      if (score !== m.score) return send({ t: 'gameError', game, code: 'bad-score' })
+      const replayed = typeof m.inputs === 'string' ? replayScore(game, m.seed as number, m.inputs) : null
+      if (replayed === null) return send({ t: 'gameError', game, code: 'bad-log' })
+      if (replayed !== m.score) return send({ t: 'gameError', game, code: 'bad-score' })
+      const score = boardScore(game, replayed)
       await db
         .insert(winterScores)
         .values({ userId: player.userId, game, score })

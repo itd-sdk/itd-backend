@@ -89,6 +89,12 @@ function replayMandarins(seed: number, log: string): number | null {
   return state.tick < last ? null : state.score
 }
 
+// the mandarins scoreboard shows four digits and the boards keep no more, though the game goes on
+const SCORE_CAP: Record<string, number> = { mandarins: 9999 }
+
+/** What a verified score is stored as */
+export const boardScore = (game: string, score: number) => Math.min(score, SCORE_CAP[game] ?? Infinity)
+
 /** The score a log earns, or null if the client's game could not have produced it */
 export function replayScore(game: string, seed: number, log: string): number | null {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return null
